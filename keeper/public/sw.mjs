@@ -1,4 +1,4 @@
-const CACHE = 'doodletick-shell-v0.19.4b';
+const CACHE = 'doodletick-shell-v0.19.5b-accounts';
 const ASSETS = ['/clock-wheel.mjs', '/', '/index.html', '/app.mjs', '/core.mjs', '/style.css', '/logo.svg', '/files.css', '/files-ui.mjs', '/licenses.mjs', '/archive.mjs', '/file-store.mjs', '/peers.mjs', '/manifest.webmanifest', '/theme.mjs', '/theme.css'];
 ASSETS.push('/dotlands-ui.mjs', '/dotlands-protocol.mjs', '/dotlands-bridge.js', '/dotlands-engine.js', '/dotlands-app.js', '/dotlands.html', '/dotlands.css');
 ASSETS.push('/spirograph.mjs', '/spirograph-auth.mjs', '/vpn-description.mjs', '/vpn-transport.mjs', '/vpn-ui.mjs', '/arcade.css', '/arcade-ui.mjs', '/arcade-canvas.mjs', '/arcade-room.mjs', '/arcade-store.mjs', '/arcade-link.mjs', '/game-engine.mjs', '/workshop.mjs');
@@ -19,6 +19,7 @@ ASSETS.push('/doodle-bridge.js','/telephone.html','/telephone.css','/telephone-1
 ASSETS.push('/mozcorp-cloud.mjs','/mozcorp-upgrades.mjs','/mozcorp-ui.mjs','/mozcorp.css','/creative-score-player.mjs');
 ASSETS.push('/shelfdefense.html', '/shelfdefense.css', '/shelfdefense-art.js', '/shelfdefense-waves.js', '/shelfdefense-audio.js', '/shelfdefense-game.js', '/shelfdefense-app.js', '/shelfdefense-wave-lab.js');
 ASSETS.push('/shelf-idle.html', '/shelf-idle.css', '/shelf-idle-card.js', '/shelf-idle-client.mjs', '/shelf-idle.mjs');
+ASSETS.push('/dvc-account-addresses.mjs', '/dvc-account-total.mjs', '/scrypt-wallet-core.mjs', '/scrypt-wallet-crypto.mjs');
 self.addEventListener('install', event => event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(ASSETS)).then(() => self.skipWaiting())));
 self.addEventListener('activate', event => event.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(key => key.startsWith('doodletick-shell-') && key !== CACHE).map(key => caches.delete(key)))).then(() => self.clients.claim())));
 self.addEventListener('fetch', event => {

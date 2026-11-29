@@ -138,7 +138,9 @@ export async function startCoreProcess({ binary = '/usr/local/bin/doodleverse-co
   const configFile = await initializeData(directory, network, options.chain);
   const listing = network === 'main' && !recoveryTip
     ? await duringStartup(loadDirectory({ genesis: options.chain.hash, p2pPort: options.chain.p2p_port, signal })) : null;
-  const peerEndpoints = options.peers.length ? options.peers : (listing?.peers || []);
+  const peerArgs = options.peers.length
+    ? options.peers.map(peer => `-connect=${peer}`)
+    : (listing?.peers || []).map(peer => `-addnode=${peer}`);
   const suffix = network === 'main' ? '' : network === 'test' ? 'testnet-dvc' : 'regtest';
   const cookieFile = path.join(directory, suffix, '.cookie');
   const args = [`-datadir=${directory}`, `-conf=${configFile}`, '-daemon=0', '-server=1', '-disablewallet=1', '-txindex=1', '-rest=0',
@@ -147,7 +149,7 @@ export async function startCoreProcess({ binary = '/usr/local/bin/doodleverse-co
     '-maxconnections=16', '-maxmempool=64', '-dbcache=64', '-par=2', '-printtoconsole=0', '-shrinkdebugfile=1',
     ...(maxTipAge === null ? [] : [`-maxtipage=${maxTipAge}`]),
     ...(network === 'regtest' ? ['-regtest=1'] : network === 'test' ? ['-testnet=1'] : []),
-    ...peerEndpoints.map(peer => `-connect=${peer}`)];
+    ...peerArgs];
   checkAbort();
   const child = spawnProcess(corePath, args, { cwd: directory, windowsHide: true, stdio: 'ignore', shell: false });
   let exited = false, ready = false, closing = false, spawnFailed = false, closePromise;

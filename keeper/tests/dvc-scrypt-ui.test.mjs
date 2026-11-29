@@ -7,14 +7,16 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { b64, deriveKey, encryptVault, newIdentity, random } from '../public/core.mjs';
 import { encryptWallet, privateKeyIdentity, WALLET_NETWORKS } from '../public/scrypt-wallet-core.mjs';
+import { KEEPER_VAULT_STORAGE, localKeeperScope, dvcAddressBookKey, getDvcAddressBook, saveDvcRewardAddress } from '../public/dvc-account-addresses.mjs';
 
 const html = readFileSync(new URL('../public/scrypt.html', import.meta.url), 'utf8');
 const source = readFileSync(new URL('../public/scrypt-ui.mjs', import.meta.url), 'utf8');
 const minerImport = "import { mineScryptGpu } from './dvc-scrypt-miner.mjs';";
+const addressBookImport = "import { KEEPER_VAULT_STORAGE, localKeeperScope, dvcAddressBookKey, getDvcAddressBook, saveDvcRewardAddress } from './dvc-account-addresses.mjs';";
 assert.equal(source.split(minerImport).length, 2, 'The fixture replaces exactly the declared miner import.');
-// Only the dependency binding is replaced; all controller logic is executed as
-// shipped, in a fresh context, using the repository's existing VM test approach.
-const controllerSource = source.replace(minerImport, '');
+assert.equal(source.split(addressBookImport).length, 2, 'The fixture binds the shipped address book to its local storage.');
+// Run the shipped controller with a simulated GPU, DOM and browser storage.
+const controllerSource = source.replace(minerImport, '').replace(addressBookImport, '');
 assert.doesNotMatch(controllerSource, /^\s*(?:import|export)\s/m, 'New module dependencies need an explicit fixture binding.');
 const ADDRESS = 'nFXpqKGstGktjrogxmR28tu6ccJCfGSTEk';
 const VAULT = 'doodletick-vault-v1', NATIVE_WALLET = 'doodleverse.native-wallet.v1.';
@@ -86,9 +88,13 @@ function fixture({ connected = true, serverHook, candidate = { transactionCount:
       network: job.network, transactionCount: job.transactionCount, feesAtoms: job.feesAtoms });
   };
   const mineScryptGpu = options => { const pending = deferred(); miners.push({ options, ...pending }); return pending.promise; };
+  const localStorage = { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) };
   const context = vm.createContext({ document: doc, window: win, fetch: fetchImpl, mineScryptGpu,
-    Uint8Array, AbortController, AbortSignal, DOMException, location: { hash },
-    localStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) },
+    Uint8Array, AbortController, AbortSignal, DOMException, location: { hash }, localStorage,
+    KEEPER_VAULT_STORAGE, dvcAddressBookKey,
+    localKeeperScope: () => localKeeperScope(localStorage),
+    getDvcAddressBook: (scope, network) => getDvcAddressBook(scope, network, localStorage),
+    saveDvcRewardAddress: (scope, network, address) => saveDvcRewardAddress(scope, network, address, localStorage),
     setTimeout(callback, ms) { const id = ++timerId; timers.set(id, { callback, ms, due: clock + ms }); return id; },
     clearTimeout(id) { timers.delete(id); },
   });
@@ -240,7 +246,9 @@ test('reward preferences follow the local Keeper vault and network, and a refres
     f.click('save-address');
     await f.until(() => f.field('address-status').textContent.includes('Reward address saved'));
     assert.deepEqual(f.calls.find(call => call.path === 'check-address').body, { address: OTHER_ADDRESS });
-    assert.equal(storage.get(firstRegtest), OTHER_ADDRESS);
+    assert.equal(storage.get(firstRegtest), ADDRESS);
+    assert.deepEqual(JSON.parse(storage.get(dvcAddressBookKey(first.salt, 'regtest'))),
+      { addresses: [ADDRESS, OTHER_ADDRESS], rewardAddress: OTHER_ADDRESS });
     assert.equal(storage.get(firstMain), MAIN_ADDRESS);
     assert.notEqual(storage.get(VAULT), first.backup);
 
@@ -275,6 +283,7 @@ test('the explicit native wallet choice uses only its public address and a vault
     assert.deepEqual(f.calls.find(call => call.path === 'check-address').body, { address: wallet.address });
     assert.equal(storage.get(walletKey), walletRecord);
     assert.equal(storage.has(preference('regtest', first.salt)), false);
+    assert.equal(storage.has(dvcAddressBookKey(first.salt, 'regtest')), false);
     assert.equal(f.miners.length, 0);
 
     f.repeat(true); f.submit(); await f.until(() => f.miners.length === 1);
@@ -305,9 +314,28 @@ test('a delayed address check cannot save an earlier pasted value or override a 
     gate.resolve(json({ network: 'regtest' })); await f.until(() => !f.field('save-address').disabled);
     assert.equal(storage.get(key), ADDRESS);
     assert.equal(f.field('address').value, ADDRESS);
+    assert.equal(storage.has(dvcAddressBookKey(account.salt, 'regtest')), false);
     assert.doesNotMatch(f.field('address-status').textContent, /saved/);
     assert.equal(f.miners.length, 0);
   } finally { gate.resolve(json({})); await f.cleanup(); }
+});
+
+test('removing the saved address in another tab cancels unfinished work and clears the reward field', async () => {
+  const account = await disposableVault('reward-remove-test');
+  const key = dvcAddressBookKey(account.salt, 'regtest');
+  const storage = new Map([[VAULT, account.backup], [key, JSON.stringify({ addresses: [ADDRESS, OTHER_ADDRESS], rewardAddress: ADDRESS })]]);
+  const f = fixture({ storage });
+  try {
+    await f.ready(false);
+    assert.equal(f.field('address').value, ADDRESS);
+    f.repeat(true); f.submit(); await f.until(() => f.miners.length === 1);
+    f.setStored(key, JSON.stringify({ addresses: [OTHER_ADDRESS], rewardAddress: null }));
+    assert.equal(f.field('address').value, '');
+    assert.equal(f.miners[0].options.signal.aborted, true);
+    f.finish(found()); await f.until(() => f.field('stop').disabled);
+    assert.equal(f.calls.some(call => call.path === 'submit'), false);
+    assert.equal(f.jobs.length, 1);
+  } finally { await f.cleanup(); }
 });
 
 test('an address-only job leads to an id-and-nonce-only submission with no wallet access', async () => {

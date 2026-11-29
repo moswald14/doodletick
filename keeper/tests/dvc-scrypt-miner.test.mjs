@@ -187,6 +187,20 @@ test('Eco and Balanced bound scratch memory, nonce batches and paced scheduling'
   }
 });
 
+test('explicit command-line batches use the same validated GPU search with bounded scratch memory', async () => {
+  for (const batch of [128, 256, 512]) {
+    const f = fixture(), result = await f.run({ cliBatchSize: batch, maxCandidates: batch + 5 });
+    assert.equal(result.attempts, batch + 5);
+    assert.deepEqual(f.work().map(row => [row.nonce, row.count, row.groups]), [[0, batch, batch / 64], [batch, 5, 1]]);
+    assert.equal(f.stats.buffers.find(buffer => buffer.size > 4096).size, batch * 128 * 1024);
+    assert.deepEqual(f.stats.preference, { powerPreference: 'high-performance', forceFallbackAdapter: false });
+    f.clean();
+  }
+  const f = fixture();
+  for (const invalid of [0, 64, 1024, '512']) await assert.rejects(f.run({ cliBatchSize: invalid }), /command-line GPU batch size/);
+  assert.equal(f.stats.adapters, 0);
+});
+
 test('default nonce comes from header and the final uint32 nonce is searched once without wrapping', async () => {
   const original = fixture(), expectedNonce = new DataView(HEADER.buffer).getUint32(76, true);
   const fromHeader = await original.run({ startNonce: undefined }); assert.equal(original.work()[0].nonce, expectedNonce); assert.equal(fromHeader.nextNonce, expectedNonce + 1); original.clean();

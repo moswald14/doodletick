@@ -1,4 +1,6 @@
-# Doodle Tick · 0.19.4b
+# Doodle Tick · 0.19.5b
+
+**0.19.5b brings native DVC balances and reward addresses together in Keeper.** Unlock your creator vault and open **Total DVC** to see the addresses tracked on your connected network and their spendable, immature and pending amounts. Manage multiple encrypted native wallets in this browser or run the [Windows GPU miner from a terminal](doodleverse-core/windows/COMMAND-LINE.md).
 
 **0.19.4b updates Keeper to Studio 2.10.1.** Export timed SRT captions from your sung notes and keep up to two minutes of audio in a project. Open the Dot Studio Gallery and Top 10 from Studio. [Studio guide](keeper/STUDIO.md)
 

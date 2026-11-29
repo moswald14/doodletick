@@ -1,4 +1,4 @@
-# Doodle Tick Keeper 0.13b for Home Assistant
+# Doodle Tick Keeper 0.19.5b for Home Assistant
 
 This app keeps a local room directory, signed witness, shared mushroom garden and Doodleverse Core node online. It serves the creator vault, file library, arcade, color clock, native wallet and GPU miner through Home Assistant's authenticated Web UI. Your computer performs GPU mining; the Home Assistant node validates blocks and payments.
 
@@ -8,13 +8,15 @@ Open **Studio → Export → Make share file** in Keeper. Choose what to share a
 
 ## Install and connect
 
-Add `https://github.com/moswald14/doodletick` through **Settings → Apps → Install app → Repositories**, then install **Doodle Tick Keeper**. Home Assistant OS must use 64-bit ARM or AMD64. For a new installation, start it and open **Web UI**. The first source build includes Core, needs internet access and can take time. If replacing a local app, complete [the offline migration](MIGRATION.md) before the repository app's first start.
+Add `https://github.com/moswald14/doodletick` through **Settings → Apps → Install app → Repositories**, then install **Doodle Tick Keeper**. Home Assistant OS must use 64-bit ARM or AMD64. Supervisor downloads the image for your device from the project's registry. For a new installation, start it and open **Web UI**. If replacing a local app, complete [the offline migration](MIGRATION.md) before the repository app's first start.
 
-For an existing repository installation, make a backup and choose **Update** on that same app. If it is not offered, check for updates in the app store and confirm the repository is `moswald14/doodletick`, rather than Local apps. After restart, verify the original Keeper identity and the **DOODLE TICK 0.19.4b** label. Then enable **Start on boot**, **Watchdog** and **Auto update**. Do not uninstall as an update procedure.
+For an existing repository installation, make a backup and choose **Update** on that app. If the update is missing, check for updates in the app store and confirm that the app comes from `moswald14/doodletick`. After restart, verify the original Keeper identity and the **DOODLE TICK 0.19.5b** label. Then enable **Start on boot**, **Watchdog** and **Auto update**.
 
 ## Mine and send native DVC
 
 Open Home Assistant over trusted HTTPS, choose **Doodleverse Coin**, and check the displayed node network. **Your wallet · Receive & send** creates an encrypted native wallet or restores its encrypted backup. Save that backup and its password separately from Home Assistant backups. Mining needs only the public receiving address; the wallet can remain locked.
+
+With the creator vault unlocked, open **Total DVC** in Keeper to review spendable, immature and pending amounts by tracked address. The total matches the connected DVC network. You can save a public receiving address for **Reward address** and switch between multiple native wallets on that network. Optional watch-only notes for other networks display the public addresses you enter.
 
 Choose **Eco** or **Balanced**, then press **MINE NOW**. **Keep mining** submits found blocks and requests another job; **Stop** ends work. Hiding the tab stops work and returning requires a new start. Chrome needs working hardware WebGPU. There is no automatic CPU fallback, and Home Assistant's CPU does not mine on behalf of visitors. The fixed network algorithm is Scrypt 1024/1/1; intensity changes batch size only.
 
@@ -35,7 +37,7 @@ The app bundles Core with its wallet disabled. Default options enable the node o
 
 The **TCP 38474** host mapping is optional and disabled by default. Enable it in the app's Network settings only when you want reachable nodes to connect to this mainnet node. The Windows miner can connect to the Home Assistant LAN address and this mapped port; a private address reaches only devices with a route to that LAN. Home Assistant Cloud HTTPS serves the web interface and does not tunnel blockchain peer traffic.
 
-No Pepecoin seeds are inherited and no worldwide seed network is supplied. Configure peers intentionally, or the node may be isolated and mining may be unavailable. An isolated node does not establish a distributed network. Do not expose RPC, the browser service or a router DMZ. RPC stays authenticated on the app's loopback; its port is not available as a host mapping. See [the native node guide](../doodleverse-core/README.md) for matching-chain setup.
+On mainnet startup, the app reads the [Doodleverse peer directory](https://moswald14.github.io/doodletick/network.json). With `dvc_peers` empty, Core dials the listed public peers. Manually configured peers take priority. Core validates the published starter blocks and uses peer connections for ongoing sync. When there is no reachable peer, mining may remain unavailable. RPC stays authenticated on the app’s loopback. See [the native node guide](../doodleverse-core/README.md) to provide a reachable peer.
 
 ## Games and shared files
 

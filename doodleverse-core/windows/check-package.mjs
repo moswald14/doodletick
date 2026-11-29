@@ -41,6 +41,8 @@ try {
   const normalResult = JSON.parse(normal.output.trim().split('\n').at(-1));
   assert.equal(normalResult.passed, true); assert.equal(normalResult.temporaryDataRemoved, true);
   assert.equal(normalResult.node, 'v' + manifest.nodeVersion);
+  assert(normalResult.checks.includes('two loopback Keepers share one Core'));
+  assert(normalResult.checks.includes('existing legacy witness preserved'));
   assert(normalResult.checks.includes('stale persistent Keeper lock preserved'));
   assert(normalResult.checks.includes('private runtime lock cleanup'));
   assert.deepEqual(await readdir(normal.directory), []);
@@ -53,7 +55,7 @@ try {
     for (const entry of entries) {
       if (!entry.isDirectory() || !entry.name.startsWith('dvc-portable-check-')) continue;
       try {
-        const candidate = JSON.parse(await readFile(path.join(stopped.directory, entry.name, 'launcher-control.json'), 'utf8'));
+        const candidate = JSON.parse(await readFile(path.join(stopped.directory, entry.name, 'managed', 'launcher-control.json'), 'utf8'));
         if (candidate.pid === stopped.child?.pid && candidate.schema === 1 && /^[0-9a-f]{64}$/.test(candidate.token)) record = candidate;
       } catch { /* The owned child may still be writing its control record. */ }
     }

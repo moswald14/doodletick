@@ -1,3 +1,10 @@
+## 0.19.5b — Doodleverse account balances and mining
+
+- Unlock the creator vault to view the tracked DVC total and each address’s spendable, immature and pending amounts. Other networks have watch-only address labels.
+- Save a public mining reward address per local Keeper account and DVC network. Select among encrypted native wallets in the browser, with separate backups for each wallet.
+- Check the connected node and its pending transactions in Mushroom Miner. The Windows command-line GPU miner uses the local Keeper for block work and can benchmark the GPU offline.
+- Refresh the mainnet starter-block snapshot through height 16. Core validates the snapshot and connects to configured peers for continuing synchronization.
+
 ## 0.19.4b — Studio 2.10.1
 
 - Export timed SRT captions from editable sung notes, with a choice of vocal track when available.

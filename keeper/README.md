@@ -1,4 +1,6 @@
-# Doodle Tick Keeper 0.13b
+# Doodle Tick Keeper 0.19.5b
+
+Unlock the creator vault and open **Total DVC** to see native DVC across this account’s tracked addresses on the connected network. Open **Doodleverse Coin** to check the node and mempool, save a reward address, or manage encrypted native wallets in this browser.
 
 **0.13b adds a Pepecoin-derived Scrypt blockchain, encrypted native wallet and address-only GPU miner.** Open **Doodleverse Coin** and check the connected network. Create or restore a native wallet under **Your wallet · Receive & send**, save its encrypted backup and password, then mine using its public receiving address. The signing key stays in this browser; the creator vault and Keeper server backups do not replace the native-wallet backup.
 

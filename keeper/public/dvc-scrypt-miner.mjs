@@ -7,6 +7,7 @@ const PROFILES = Object.freeze({
   eco: Object.freeze({ batchSize: 64, restMs: 100, restFactor: 4, powerPreference: 'low-power' }),
   balanced: Object.freeze({ batchSize: 128, restMs: 40, restFactor: 1, powerPreference: 'high-performance' }),
 });
+export const DVC_SCRYPT_CLI_BATCHES = Object.freeze([128, 256, 512]);
 const MAX_NONCE = 0xffffffff, MAX_SECONDS = 60, MAX_CANDIDATES = 1048576;
 const NONE = 0xffffffff, OUTPUT_BYTES = 36, PARAM_BYTES = 116, WORKGROUP_SIZE = 64;
 const SCRATCH_BYTES_PER_NONCE = 1024 * 128;
@@ -260,14 +261,18 @@ fn self_test() {
  * environment is a lifecycle test seam, not a CPU mining implementation. */
 export async function mineScryptGpu({ header, target, startNonce, signal,
   isVisible = () => true, onProgress = () => {}, maxSeconds = MAX_SECONDS,
-  maxCandidates = MAX_CANDIDATES, intensity = 'balanced' } = {}, environment = {}) {
+  maxCandidates = MAX_CANDIDATES, intensity = 'balanced', cliBatchSize } = {}, environment = {}) {
   checkHeader(header); checkTarget(target);
   if (typeof maxSeconds !== 'number' || !Number.isFinite(maxSeconds) || maxSeconds <= 0 || maxSeconds > MAX_SECONDS) throw Error('A Scrypt GPU round must last at most 60 seconds.');
   if (!Number.isSafeInteger(maxCandidates) || maxCandidates < 1 || maxCandidates > MAX_CANDIDATES) throw Error('A Scrypt GPU round may search at most 1,048,576 candidates.');
   if (typeof intensity !== 'string' || !has(PROFILES, intensity)) throw Error('Choose eco or balanced Scrypt GPU intensity.');
+  if (cliBatchSize !== undefined && !DVC_SCRYPT_CLI_BATCHES.includes(cliBatchSize)) throw Error('Choose a command-line GPU batch size of 128, 256, or 512.');
   if (typeof isVisible !== 'function' || typeof onProgress !== 'function') throw Error('Invalid Scrypt mining callbacks.');
   if (signal !== undefined && !(signal instanceof AbortSignal)) throw Error('Invalid Scrypt cancellation signal.');
-  const fixedHeader = new Uint8Array(header), profile = PROFILES[intensity];
+  const fixedHeader = new Uint8Array(header);
+  const profile = cliBatchSize === undefined
+    ? PROFILES[intensity]
+    : { batchSize: cliBatchSize, restMs: 0, restFactor: 0, powerPreference: 'high-performance' };
   let nextNonce = checkNonce(startNonce ?? new DataView(fixedHeader.buffer).getUint32(76, true));
   const gpu = has(environment, 'gpu') ? environment.gpu : globalThis.navigator?.gpu;
   const doc = has(environment, 'document') ? environment.document : globalThis.document;
@@ -371,6 +376,7 @@ export async function mineScryptGpu({ header, target, startNonce, signal,
       }
       progress('searching');
       if (attempts >= maxCandidates || nextNonce > MAX_NONCE) break;
+      if (cliBatchSize !== undefined) continue;
       const restMs = Math.min(deadline - now(), Math.max(profile.restMs, (now() - batchStarted) * profile.restFactor));
       try { await active(new Promise(resolve => { restTimer = setTimeout(resolve, restMs); })); } finally { clearTimeout(restTimer); }
     }

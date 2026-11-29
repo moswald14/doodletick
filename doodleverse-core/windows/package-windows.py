@@ -116,7 +116,7 @@ def main():
     for name in runtime_names:
         if not name.startswith('pi/'):
             files['keeper/' + name] = source['keeper/' + name]
-    for name in ['launcher.mjs', 'Start-Doodleverse.cmd', 'Stop-Doodleverse.cmd', 'README.md']:
+    for name in ['launcher.mjs', 'Start-Doodleverse.cmd', 'Stop-Doodleverse.cmd', 'README.md', 'COMMAND-LINE.md']:
         files[name] = (HERE / name).read_bytes()
     files['app/core-process.mjs'] = (ROOT / 'doodletick/core-process.mjs').read_bytes()
     files['app/core-network-directory.mjs'] = (ROOT / 'doodletick/core-network-directory.mjs').read_bytes()

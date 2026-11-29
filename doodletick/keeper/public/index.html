@@ -38,7 +38,7 @@
     <div class="sidebar-bottom"><div class="local-badge"><span class="status-dot"></span> STORED ON THIS DEVICE</div><p id="side-identity">Your story starts with you.</p><button id="lock" class="text-button" hidden>Lock my vault <span>↗</span></button></div>
   </aside>
   <main>
-    <header class="topbar"><span class="breadcrumb">KEEPER <span>/</span> <span id="page-name">MY VAULT</span></span><div class="top-meta"><span id="witness-status"><span class="status-dot"></span> Local witness</span><button id="theme-toggle" class="theme-toggle" type="button" aria-haspopup="dialog" aria-controls="theme-dialog"><span class="theme-icon" aria-hidden="true">☾</span><span id="theme-status">Appearance</span></button><span class="version">DOODLE TICK 0.19.4b</span><button id="lock-top" class="text-button" hidden>Lock vault ↗</button></div></header>
+    <header class="topbar"><span class="breadcrumb">KEEPER <span>/</span> <span id="page-name">MY VAULT</span></span><div class="top-meta"><span id="witness-status"><span class="status-dot"></span> Local witness</span><button id="theme-toggle" class="theme-toggle" type="button" aria-haspopup="dialog" aria-controls="theme-dialog"><span class="theme-icon" aria-hidden="true">☾</span><span id="theme-status">Appearance</span></button><span class="version">DOODLE TICK 0.19.5b</span><button id="dvc-account-open" type="button" aria-haspopup="dialog" aria-controls="dvc-account-dialog" hidden><span>Total DVC</span><strong id="dvc-account-amount"></strong></button><button id="lock-top" class="text-button" hidden>Lock vault ↗</button></div></header>
     <details class="keeper-atmosphere" id="keeper-atmosphere">
       <summary><span>☁ Weather & music</span><small id="atmosphere-music-status">Music paused</small></summary>
       <div class="keeper-atmosphere-grid"><section id="keeper-weather" aria-label="Weather"></section><section id="keeper-music" aria-label="Background music"></section></div>
@@ -101,6 +101,39 @@
     <section id="view-about" class="page" hidden><div class="eyebrow">A SMALL START FOR A BIG IDEA</div><h1>Your little corner<br><em>of forever.</em></h1><div class="about-grid"><article class="utility-card"><span class="section-kicker">01 / THE KEEPER</span><h2>Your work lives here.</h2><p>Write or open a text file. Drafts and your signing identity are encrypted with your password before they are saved in this browser. Export an encrypted backup to keep a copy somewhere safe.</p><p>Clearing browser storage removes the local vault. Keep the same local address and browser, and keep backups. Your password cannot be reset.</p></article><article class="utility-card"><span class="section-kicker">02 / THE DOODLECHAIN</span><h2>A trail, one seal at a time.</h2><p>Each seal signs a fingerprint of your writing and links to your last seal. Revisions become new entries. Receipts let another Keeper check the signature and, if you share it, the original text.</p><p>An isolated receipt cannot establish a complete history. Keep earlier receipts externally to help detect a replaced or shortened history.</p></article><article class="utility-card"><span class="section-kicker">03 / THE COLOR CLOCK</span><h2>Time, with a little color.</h2><p>Every RGB hexadecimal color gets one hour: 16,777,216 colors without repeats within a complete pass. Each pass starts red and ends green, then changes its visiting order. The wheel shows 24 hours of that journey. Ticks use UTC, starting November 11, 2026. A full pass takes about 1,914 years. Black focus changes the preview, not the signed RGB value.</p><p>The galaxy line is poetic. It is not a scientific countdown or an encryption key.</p></article><article class="utility-card"><span class="section-kicker">04 / ROOM TO GROW</span><h2>A place to play together.</h2><p>Enter the Doodleverse for a shared clearing, three games, chat, profiles, and a workshop for worlds you can keep and share. Playable worlds carry signed Creative Commons credits. Friends connect directly, and rooms appear on the lobby server you choose.</p><p>Global discovery, guardian recovery, cash payments, negotiated collaboration credits, and screenplay generation remain future work.</p><p>No global username reservation, anonymous network, or public blockchain is running. A signature proves control of a key; it cannot prove a soul or stop copying.</p></article></div><div class="about-note">The Keeper locks after 10 minutes of inactivity. Anyone or anything with access to your unlocked browser can read your vault. This early edition has automated checks, but has not had an independent security audit.</div></section>
   </main>
 </div>
+<dialog id="dvc-account-dialog" aria-labelledby="dvc-account-title">
+  <div class="dialog-top"><h2 id="dvc-account-title">DVC addresses</h2><button id="dvc-account-close" class="icon-button" type="button" aria-label="Close DVC addresses">×</button></div>
+  <p id="dvc-account-status" role="status"></p>
+  <ul id="dvc-account-addresses" class="dvc-account-list" aria-label="Addresses in your total"></ul>
+  <section aria-labelledby="dvc-account-address-heading">
+    <h3 id="dvc-account-address-heading">Look up or track a DVC address</h3>
+    <form id="dvc-account-form">
+      <label>Public DVC address<input id="dvc-account-address" maxlength="35" spellcheck="false" autocomplete="off" required></label>
+      <div class="dvc-account-actions">
+        <button id="dvc-account-check" class="button quiet" type="submit" disabled>Look up balance</button>
+        <button id="dvc-account-track" class="button primary" type="submit" disabled>Add to my total</button>
+        <button id="dvc-account-track-current" class="button quiet" type="button" disabled>Add current wallet</button>
+      </div>
+    </form>
+    <p id="dvc-account-lookup" class="dvc-account-result" role="status"></p>
+    <p id="dvc-account-error" class="form-error" role="alert"></p>
+    <a class="dvc-account-wallet-link" href="./scrypt-wallet.html">Open wallets and send DVC ↗</a>
+    <p class="dvc-account-help">Totals use confirmed blocks and include rewards that are still maturing. Track only addresses you want included in your total.</p>
+  </section>
+  <section aria-labelledby="dvc-account-other-title">
+    <h3 id="dvc-account-other-title">Other networks</h3>
+    <p class="dvc-account-help">Save public addresses for future trading. These entries are stored on this device for reference.</p>
+    <ul id="dvc-account-other-list" class="dvc-account-list" aria-label="Saved addresses on other networks"></ul>
+    <form id="dvc-account-other-form">
+      <div class="dvc-account-fields">
+        <label>Network<input id="dvc-account-other-network" placeholder="e.g. Ethereum" maxlength="32" required></label>
+        <label>Public address<input id="dvc-account-other-address" spellcheck="false" autocomplete="off" maxlength="128" required></label>
+      </div>
+      <button class="button quiet" type="submit">Save address</button>
+    </form>
+    <p id="dvc-account-other-error" class="form-error" role="alert"></p>
+  </section>
+</dialog>
 <dialog id="theme-dialog" aria-labelledby="theme-title">
   <div class="dialog-top"><h2 id="theme-title">Evening light</h2><button id="close-theme" class="icon-button" type="button" aria-label="Close appearance settings">×</button></div>
   <form id="theme-form" class="theme-form">

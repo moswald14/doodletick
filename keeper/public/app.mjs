@@ -18,7 +18,10 @@ import { newIdentity, random, b64, deriveKey, encryptVault, decryptVault, sealEn
 import { createFilesUI } from './files-ui.mjs';
 import { createArcadeUI } from './arcade-ui.mjs';
 import { createDotlandsUI } from './dotlands-ui.mjs';
+import { localKeeperScope } from './dvc-account-addresses.mjs';
+import { createDvcAccountTotal } from './dvc-account-total.mjs';
 const $ = id => document.getElementById(id);
+const accountTotal = createDvcAccountTotal();
 const STORAGE = 'doodletick-vault-v1';
 const RECOVERY = 'doodletick-tab-recovery-v1';
 const blank = () => ({ title: '', body: '', kind: 'Idea', revisionOf: null });
@@ -128,6 +131,7 @@ founderArchive.addEventListener('toggle', () => updateCoinVisibility());
 createVpnUI();
 for (const button of document.querySelectorAll('[data-view]')) button.addEventListener('click', () => showView(button.dataset.view));
 function showLocked() {
+  accountTotal.setScope(null);
   $('onboarding').hidden = false; $('workspace').hidden = true; $('lock').hidden = true; $('lock-top').hidden = true;
   const restoring = Boolean(pendingBackup), exists = Boolean(savedRaw) && !restoring;
   $('username-label').hidden = exists || restoring; $('username').required = !(exists || restoring);
@@ -199,6 +203,7 @@ function renderEntries() {
   }
 }
 function showUnlocked() {
+  accountTotal.setScope(localKeeperScope() === salt ? salt : null);
   phraseUI.setUnlocked(true);
   $('onboarding').hidden = true; $('workspace').hidden = false; $('lock').hidden = false; $('lock-top').hidden = false;
   $('save-status').textContent = 'Encrypted & saved';

@@ -177,6 +177,8 @@ public/dvc-scrypt-miner.mjs
 public/scrypt.html
 public/scrypt.css
 public/scrypt-ui.mjs
+public/dvc-account-addresses.mjs
+public/dvc-account-total.mjs
 mozcorp-world.mjs
 mozcorp-world-validation.mjs
 mozcorp-world-provider.mjs

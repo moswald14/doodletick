@@ -1,0 +1,137 @@
+// SPDX-License-Identifier: GPL-3.0-only
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { parseScryptCliArgs, runScryptCli } from '../../doodleverse-core/windows/mine-scrypt-cli.mjs';
+import { SCRYPT_NETWORKS } from '../dvc-scrypt-protocol.mjs';
+
+const address = 'nN4Sw2htFVUvZRxFEjazTvw849rJBkNxhz';
+const basicArgs = ['--network', 'regtest', '--address', address, '--once'];
+const keeper = 'http://127.0.0.1:4439';
+const options = parseScryptCliArgs([...basicArgs, '--keeper', keeper]);
+const status = { connected: true, network: 'regtest', genesis: SCRYPT_NETWORKS.regtest.genesis };
+const work = { status: 'found', nonce: 15, attempts: 128, elapsedMs: 250, backend: 'webgpu' };
+const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+
+function fixture({ fetchRoute, mineRound, signal } = {}) {
+  const calls = [], messages = [], waits = [];
+  const jobs = [42, 43].map(height => ({
+    address, network: 'regtest', id: height.toString(16).repeat(24), height, expires: 5000,
+    header: '2a'.repeat(80), target: '7f' + 'ff'.repeat(31), algorithm: 'scrypt-1024-1-1', rewardAtoms: 5000226000,
+  }));
+  let current, jobIndex = 0;
+  const fetcher = async (url, request) => {
+    const route = url.replace(keeper + '/scrypt/', '');
+    assert.ok(['status', 'check-address', 'job', 'submit'].includes(route));
+    assert.equal(request.redirect, 'error');
+    assert.ok(request.signal instanceof AbortSignal);
+    const body = request.body && JSON.parse(request.body);
+    calls.push({ route, body });
+    if (route === 'status') assert.equal(request.method, 'GET');
+    else {
+      assert.equal(request.method, 'POST');
+      assert.deepEqual(request.headers, { 'Content-Type': 'application/json', 'X-Keeper-Request': '1' });
+    }
+    const override = await fetchRoute?.(route, request, current);
+    if (override) return override;
+    switch (route) {
+      case 'status': return json(status);
+      case 'check-address':
+        assert.deepEqual(body, { address });
+        return json({ network: 'regtest' });
+      case 'job':
+        assert.deepEqual(body, { address });
+        current = jobs[jobIndex++];
+        return json(current);
+      case 'submit':
+        assert.deepEqual(body, { id: current.id, nonce: 15 });
+        return json({
+          accepted: true, address, network: 'regtest', hash: '09'.repeat(32), height: current.height,
+          rewardAtoms: current.rewardAtoms, transactionCount: 1, feesAtoms: 226000,
+        });
+    }
+  };
+  const run = () => runScryptCli(options, {
+    fetcher, mineRound: mineRound ?? (async params => {
+      assert.equal(params.header.length, 80);
+      assert.equal(params.cliBatchSize, 128);
+      assert.equal(params.target, current.target);
+      assert.equal(params.maxSeconds, 4);
+      return work;
+    }),
+    now: () => 1000, signal, log: line => messages.push(line),
+    wait: async ms => waits.push(ms),
+  });
+  return { run, calls, jobs, messages, waits };
+}
+
+test('CLI requires an explicit network and public address with a canonical local Keeper origin', () => {
+  assert.equal(parseScryptCliArgs(basicArgs).keeper, 'http://127.0.0.1:4329');
+  assert.deepEqual(parseScryptCliArgs([...basicArgs, '--batch', '512', '--keeper', keeper + '/']), { ...options, batchSize: 512 });
+  assert.throws(() => parseScryptCliArgs([]), /network/);
+  assert.throws(() => parseScryptCliArgs(['--network', 'regtest', '--address', 'key-or-password']), /public/);
+  for (const url of ['https://127.0.0.1:4329', 'http://localhost:4329', 'http://127.0.0.1:65536',
+    'http://127.0.0.1:4329/api', 'http://127.0.0.1:4329/?x=y', 'http://2130706433:4329', 'http://127.0.0.2:4329', 'http://127.0.0.1:4329@elsewhere']) {
+    assert.throws(() => parseScryptCliArgs([...basicArgs, '--keeper', url]), /local Keeper/);
+  }
+  for (const extra of [['--once'], ['--wallet'], ['--batch', '1024'], ['--batch', '0128'], ['--benchmark']]) {
+    assert.throws(() => parseScryptCliArgs([...basicArgs, ...extra]));
+  }
+});
+
+test('benchmark performs only bounded GPU work and reports throughput', async () => {
+  const log = [];
+  const result = await runScryptCli(parseScryptCliArgs(['--benchmark', '--batch', '256']), {
+    fetcher: () => assert.fail('benchmark must not connect'),
+    mineRound: async params => {
+      assert.deepEqual(params.header, new Uint8Array(80));
+      assert.equal(params.target, '0'.repeat(63) + '1');
+      assert.equal(params.cliBatchSize, 256);
+      assert.equal(params.maxSeconds, 30);
+      return { status: 'exhausted', attempts: 256, elapsedMs: 500, backend: 'webgpu' };
+    },
+    log: line => log.push(line),
+  });
+  assert.equal(result.attempts, 256);
+  assert.match(log[0], /512\.00 H\/s/);
+});
+
+test('an accepted receipt binds the result to the job and stops --once after one block', async () => {
+  const miner = fixture(), receipt = await miner.run();
+  assert.deepEqual(miner.calls.map(call => call.route), ['status', 'check-address', 'job', 'submit']);
+  assert.equal(receipt.height, 42);
+  assert.ok(miner.messages.some(line => /512\.00 H\/s/.test(line)));
+  assert.match(miner.messages.at(-1), /Accepted block 42 .*Reward 50\.00226000 DVC including 0\.00226000 DVC fees/);
+});
+
+test('stale submissions wait and use a fresh job, and foreign networks never receive a mining request', async () => {
+  let submissions = 0;
+  const stale = fixture({ fetchRoute: route => {
+    if (route === 'submit' && ++submissions === 1) return json({ error: 'Stale work' }, 409);
+  } });
+  assert.equal((await stale.run()).height, 43);
+  assert.deepEqual(stale.calls.filter(call => call.route === 'submit').map(call => call.body.id), stale.jobs.map(job => job.id));
+  assert.equal(stale.waits.length, 1);
+  const foreign = fixture({ fetchRoute: route => route === 'status' && json({ ...status, genesis: '0'.repeat(64) }) });
+  await assert.rejects(foreign.run(), /different Doodleverse network/);
+  assert.deepEqual(foreign.calls.map(call => call.route), ['status']);
+});
+
+test('cancellation before submission prevents posting a block', async () => {
+  const controller = new AbortController();
+  const before = fixture({ signal: controller.signal, mineRound: async () => { controller.abort(); return work; } });
+  await before.run();
+  assert.ok(before.calls.some(call => call.route === 'job'));
+  assert.ok(!before.calls.some(call => call.route === 'submit'));
+});
+
+test('cancellation during submission allows a bounded confirmation without starting a new job', async () => {
+  const controller = new AbortController();
+  const during = fixture({ signal: controller.signal, fetchRoute: (route, request) => {
+    if (route === 'submit') {
+      controller.abort();
+      assert.equal(request.signal.aborted, false);
+    }
+  } });
+  assert.equal((await during.run()).height, 42);
+  assert.deepEqual(during.calls.map(call => call.route), ['status', 'check-address', 'job', 'submit']);
+});

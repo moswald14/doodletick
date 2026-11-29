@@ -1,3 +1,9 @@
+# 0.19.5b — Doodleverse account balances and mining
+
+- View a Keeper account’s tracked DVC total and per-address amounts, including immature rewards and pending transactions.
+- Use multiple encrypted native wallets and save a public mining reward address scoped to the local Keeper account and network.
+- Show node and mempool activity in Mushroom Miner. Bring a fresh node up to the validated height-16 starter snapshot and use connected peers for continuing sync.
+
 # 0.19.4b — Studio 2.10.1
 
 - Export timed SRT captions from editable sung notes, with a choice of vocal track when available.

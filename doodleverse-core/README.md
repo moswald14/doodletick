@@ -56,11 +56,29 @@ and run **Start-Doodleverse.cmd**. It includes Core, Keeper and Node.js and open
 node through authenticated HTTPS ingress; see [the app guide](../doodletick/DOCS.md).
 Neither package starts mining automatically. Native wallet keys stay in the browser.
 
+Managed mainnet nodes read the [public peer directory](https://moswald14.github.io/doodletick/network.json)
+at startup. Explicit peers have priority when configured. Core checks the directory’s
+starter blocks against the local chain and validates their transactions and proof of
+work. Public peers supply the ongoing connection and subsequent blocks.
+
 For a developer-managed node, get a matching tested artifact from the
 **Build experimental Doodleverse Core** workflow, or follow [the build guide](README-build.md). Verify `SHA256SUMS` and
 retain the package's source and manifest. Executable names are still `pepecoind`
 and `pepecoin-cli`; their network identity and data directory are Doodleverse.
 Never point this fork at a Pepecoin, Dogecoin or existing DVC data directory.
+
+To provide a public peer, run the matching mainnet Core on an always-on host with
+a stable public IPv4 address. Allow inbound TCP 38474 for blockchain peers and keep
+the authenticated Core RPC service bound to loopback. For Home Assistant, enable
+the app’s optional peer port and forward that port only if the network needs it.
+An always-on VPS with a reserved public IPv4 is an option when the home internet
+cannot accept inbound connections.
+
+Before listing an endpoint, verify TCP 38474 from a separate internet connection.
+Start a disposable copy of the exact Doodleverse Core pointed at that endpoint alone.
+Check that `getpeerinfo` reports the connection and that Core downloads and validates
+blocks from it. Publish the verified `IPv4:38474` entry in the directory. Updated
+managed nodes will read it the next time they start.
 
 For a disposable Linux test node, in the extracted package:
 

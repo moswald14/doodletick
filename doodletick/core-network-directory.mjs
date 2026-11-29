@@ -110,7 +110,7 @@ export async function loadCoreNetworkDirectory({ genesis, p2pPort, fetcher = fet
         new Set(directory.peers).size !== directory.peers.length ||
         !directory.peers.every(peer => publicPeer(peer, p2pPort))) return null;
     const bootstrap = await readBootstrap(directory.bootstrap, genesis, fetcher, deadline).catch(() => null);
-    deadline.throwIfAborted();
+    signal?.throwIfAborted();
     return { peers: directory.peers, bootstrap };
   } catch {
     return null;

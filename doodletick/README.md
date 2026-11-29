@@ -1,4 +1,6 @@
-# Doodle Tick Keeper · 0.19.4b
+# Doodle Tick Keeper · 0.19.5b
+
+Unlock your Keeper vault and open **Total DVC** to see spendable amounts across tracked addresses, per-address balances and rewards that are still maturing. Your chosen mining reward address is saved for this Keeper account and DVC network. See the [Home Assistant guide](DOCS.md#mine-and-send-native-dvc).
 
 **0.17b adds a paper wallet maker to the Doodleverse miner.** From Keeper, open **Doodleverse Coin**, then choose **Paper wallet maker**. Open the downloaded file offline to create or recover a paper wallet. [Paper wallet guide](../keeper/paper-wallet/README.md)
 
@@ -51,8 +53,8 @@ The Weather & music panel, original founder records, arcade and file sharing rem
 Read [validation](../keeper/VALIDATION.md) for completed checks and live-device limits. Source is GPL-3.0-only under the repository's LICENSE.
 
 
-## Studio 2.10.1 update (0.19.4b)
+## Home Assistant images
 
 The default image overlays the application on the exact checked 0.19.1b image digests for aarch64 and amd64, recorded in `runtime-base.json`. Those images carry the unchanged 0.19b native Core runtime, its corresponding source and validation records, Node, audio tools and installed Jazz dependencies. Application files and version labels come from this release; Keeper storage and keys remain in `/data`. Both architecture images still run the existing container, isolated audio and media checks before immutable image publication.
 
-`Dockerfile.native` retains the full native build recipe with the current application label. Use `docker build --file doodletick/Dockerfile.native --build-arg BUILD_ARCH=<architecture> doodletick` when rebuilding the native runtime from its pinned source is desired. This web-editor update changes no native chain or consensus input.
+`Dockerfile.native` retains the full native build recipe with the current application label. Use `docker build --file doodletick/Dockerfile.native --build-arg BUILD_ARCH=<architecture> doodletick` to rebuild the native runtime from its pinned source. This release uses the existing Doodleverse chain and consensus rules.

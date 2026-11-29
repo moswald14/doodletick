@@ -1,17 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import { mineScryptGpu } from './dvc-scrypt-miner.mjs';
+import { KEEPER_VAULT_STORAGE, localKeeperScope, dvcAddressBookKey, getDvcAddressBook, saveDvcRewardAddress } from './dvc-account-addresses.mjs';
 const $ = id => document.getElementById(id);
 let connected = false, controller = null, checkingNode = false, checkingAddress = false, count = 0, nodeStatus = null;
 let mempoolTimer = null, mempoolRequest = null, activePage = true;
-let rewardVault = null, rewardNetwork = null, rewardRevision = 0, miningReward = false;
+let rewardVault = null, rewardNetwork = null, savedReward = null, rewardRevision = 0, miningReward = false;
 const MEMPOOL_POLL_MS = 12000;
 const lines = [];
 const COMMANDS = new Set(['help', 'status', 'check node', 'check gpu', 'mine', 'stop', 'keep on', 'keep off', 'intensity eco', 'intensity balanced', 'clear']);
 const RECEIVING_ADDRESS = /^[1-9A-HJ-NP-Za-km-z]{26,35}$/;
 const PAPER_KEY = /^[1-9A-HJ-NP-Za-km-z]{51,52}$/;
 const NETWORK_NAMES = { main: 'Doodleverse main network', test: 'Doodleverse testnet', regtest: 'local Doodleverse test network' };
-const VAULT_STORAGE = 'doodletick-vault-v1', WALLET_PREFIX = 'doodleverse.native-wallet.v1.';
-const REWARD_PREFIX = 'doodleverse.miner.reward.v1.';
+const WALLET_PREFIX = 'doodleverse.native-wallet.v1.';
 // Wallet links transfer a public receiving address only. They never start work.
 if (typeof location !== 'undefined') {
   const match = location.hash.match(/^#address=([1-9A-HJ-NP-Za-km-z]{26,35})$/);
@@ -37,20 +37,6 @@ function showNode() {
 function stored(key) {
   try { return localStorage.getItem(key); } catch { return null; }
 }
-function vaultProfile() {
-  const raw = stored(VAULT_STORAGE);
-  if (!raw || raw.length > 4500000) return null;
-  try {
-    // The saved envelope's public KDF salt is stable across edits of this vault.
-    // The creator identity inside the ciphertext is never unlocked here.
-    const { format, salt } = JSON.parse(raw);
-    if (format === VAULT_STORAGE && typeof salt === 'string' && /^[A-Za-z0-9_-]{22}$/.test(salt)) return salt;
-  } catch {}
-  return null;
-}
-function rewardKey() {
-  return rewardVault && rewardNetwork ? `${REWARD_PREFIX}${rewardNetwork}.${rewardVault}` : null;
-}
 function nativeWalletAddress() {
   if (!connected || !rewardNetwork || !nodeStatus.genesis) return null;
   const raw = stored(WALLET_PREFIX + rewardNetwork);
@@ -63,17 +49,25 @@ function nativeWalletAddress() {
   return null;
 }
 function syncRewardContext(network = rewardNetwork) {
-  const vault = vaultProfile(), previousNetwork = rewardNetwork;
-  if (vault === rewardVault && network === previousNetwork) return false;
+  const vault = localKeeperScope(), previousNetwork = rewardNetwork;
+  const { rewardAddress } = getDvcAddressBook(vault, network);
+  const contextChanged = vault !== rewardVault || network !== previousNetwork;
+  if (!contextChanged && rewardAddress === savedReward) return false;
+  const input = $('address'), address = input.value.trim();
+  const loadSaved = !address || (contextChanged ? !!previousNetwork : address === savedReward);
+  const selectionChanged = loadSaved && address !== (rewardAddress ?? '');
+  savedReward = rewardAddress;
   rewardVault = vault;
   rewardNetwork = network;
-  rewardRevision++;
-  if (miningReward) stop('Keeper vault or network changed. Review the reward address before mining again.');
-  const key = rewardKey(), saved = key && stored(key);
-  if (previousNetwork || !$('address').value.trim()) $('address').value = RECEIVING_ADDRESS.test(saved || '') ? saved : '';
-  showAddressStatus(previousNetwork ? 'Keeper vault or network changed. Review the reward address.' : '');
+  if (contextChanged || selectionChanged) {
+    rewardRevision++;
+    if (loadSaved) input.value = savedReward ?? '';
+    const message = contextChanged ? 'Keeper vault or network changed. Review the reward address.' : 'Saved reward address changed. Review the reward address.';
+    if (miningReward) stop(message);
+    showAddressStatus(previousNetwork ? message : '');
+  }
   controls();
-  return true;
+  return contextChanged || selectionChanged;
 }
 function log(kind, message) {
   const text = String(message).replace(/[\u0000-\u0008\u000b-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g, '').slice(0, 1024);
@@ -84,12 +78,12 @@ function log(kind, message) {
 function controls() {
   $('mine').disabled = !!controller || checkingAddress || !connected;
   $('check-address').disabled = !!controller || checkingAddress;
-  const key = rewardKey(), address = $('address').value.trim(), wallet = $('use-wallet-address');
-  $('save-address').disabled = !!controller || checkingAddress || !connected || !key;
+  const scoped = !!dvcAddressBookKey(rewardVault, rewardNetwork), address = $('address').value.trim(), wallet = $('use-wallet-address');
+  $('save-address').disabled = !!controller || checkingAddress || !connected || !scoped;
   wallet.hidden = !nativeWalletAddress();
   wallet.disabled = !!controller || checkingAddress;
-  if (key) {
-    const label = !address ? 'This Keeper vault' : address === stored(key) ? 'Saved for this Keeper vault' : 'Unsaved address';
+  if (scoped) {
+    const label = !address ? 'This Keeper vault' : address === savedReward ? 'Saved for this Keeper vault' : 'Unsaved address';
     $('reward-profile').textContent = `${label} · ${NETWORK_NAMES[rewardNetwork]}`;
   } else {
     $('reward-profile').textContent = rewardVault ? 'Connect a node to choose a network.' : 'For this visit. A local Keeper vault is needed to save an address.';
@@ -176,8 +170,7 @@ function readAddress() {
 async function checkAddress(save = false) {
   if (controller || checkingAddress) return;
   if (syncRewardContext()) return;
-  const key = rewardKey();
-  if (save && (!connected || !key)) return;
+  if (save && (!connected || !dvcAddressBookKey(rewardVault, rewardNetwork))) return;
   const address = readAddress();
   if (!address) return;
   const revision = rewardRevision;
@@ -188,10 +181,7 @@ async function checkAddress(save = false) {
     if (syncRewardContext() || rewardRevision !== revision || $('address').value.trim() !== address) return;
     if (!Object.hasOwn(NETWORK_NAMES, network) || (rewardNetwork && network !== rewardNetwork)) throw Error('The node network changed. Check the node and review the reward address.');
     if (save) {
-      try {
-        localStorage.setItem(key, address);
-        if (stored(key) !== address) throw Error();
-      } catch { throw Error('Browser storage could not save this address. You can still use it for this visit.'); }
+      savedReward = saveDvcRewardAddress(rewardVault, network, address).rewardAddress;
     }
     showAddressStatus(save ? 'Reward address saved for this Keeper vault and network.' : `Receiving address verified for the ${NETWORK_NAMES[network]}.`);
   } catch (error) {
@@ -227,8 +217,8 @@ $('use-wallet-address').addEventListener('click', () => {
 });
 $('address').addEventListener('input', rewardEdited);
 window.addEventListener('storage', event => {
-  if (event.key === null || event.key === VAULT_STORAGE) syncRewardContext();
-  if (event.key === null || event.key === WALLET_PREFIX + rewardNetwork || event.key === rewardKey()) controls();
+  if (event.key === null || event.key === KEEPER_VAULT_STORAGE || event.key === dvcAddressBookKey(rewardVault, rewardNetwork)) syncRewardContext();
+  if (event.key === null || event.key === WALLET_PREFIX + rewardNetwork) controls();
 });
 $('keep-mining').addEventListener('change', () => setKeepMining($('keep-mining').checked));
 document.addEventListener('visibilitychange', () => {

@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-only
-import { WALLET_NETWORKS, generatePrivateKey, privateKeyIdentity, encryptWallet, decryptWallet, validateEncryptedWallet,
+import { WALLET_NETWORKS, generatePrivateKey, encryptWallet, decryptWallet, validateEncryptedWallet,
   validateWalletBalance, createTransactionPlan, signTransactionPlan, verifyPlanStillSpendable, formatAtoms,
   createFounderRecipientRecord, verifyFounderRecipientRecord } from './scrypt-wallet-core.mjs';
 const $ = id => document.getElementById(id), founderMode = location.hash === '#founder';
 const PREFIX = 'doodleverse.native-wallet.v1.', LOCK_MS = 5 * 60 * 1000;
+const ARCHIVE_PREFIX = 'doodleverse.native-wallet-book.v1.';
 let network = founderMode ? 'main' : 'regtest', record = null, secret = null, node = null, plan = null, networkChosen = founderMode;
 let busy = false, generation = 0, idleTimer = null, request = null, backupDownloaded = false, pendingBroadcast = null;
+let activeRaw = null, restoreCandidate = null;
 $('wallet-network').value = network;
 $('founder-intro').hidden = !founderMode;
 if (founderMode) $('wallet-network').disabled = true;
@@ -15,19 +17,26 @@ function spendEnabled() { return matchingNode() && (network !== 'main' || node.m
 function clearPasswords() { for (const id of ['new-password', 'repeat-password', 'unlock-password']) $(id).value = ''; }
 function clearPlan() { plan = null; $('payment-review').hidden = true; }
 function controls() {
-  $('create-section').hidden = !!record; $('unlock-wallet-form').hidden = !record || !!secret;
+  $('create-section').hidden = !!restoreCandidate || (founderMode && !!record);
+  $('unlock-wallet-form').hidden = !restoreCandidate && (!record || !!secret);
+  $('cancel-restore-wallet').hidden = !restoreCandidate;
+  say('unlock-password-label', restoreCandidate ? 'Backup password' : 'Wallet password');
+  say('unlock-wallet', restoreCandidate ? 'Restore and unlock wallet' : 'Unlock wallet');
   $('receive-section').hidden = !record; $('send-section').hidden = !record || founderMode;
   $('founder-section').hidden = !record || network !== 'main' || !founderMode;
   for (const id of ['new-password','repeat-password','create-wallet','unlock-password','unlock-wallet','restore-wallet','copy-address','backup-wallet','send-address','send-amount']) $(id).disabled = busy;
+  $('cancel-restore-wallet').disabled = busy;
   $('wallet-network').disabled = busy || founderMode;
-  $('lock-wallet').disabled = !secret && !busy;
+  $('wallet-source').disabled = busy;
+  $('lock-wallet').disabled = !secret && !busy && !restoreCandidate;
   $('refresh-balance').disabled = busy || !record || !spendEnabled();
   $('review-payment').disabled = busy || !secret || !spendEnabled();
   $('send-payment').disabled = busy || !secret || !plan || !spendEnabled();
   $('cancel-payment').disabled = busy;
   $('export-founder').disabled = busy || !secret || !backupDownloaded || !$('backup-confirmed').checked;
+  $('receiving-address').value = record?.address || '';
+  $('send-from').value = record?.address || '';
   if (record) {
-    $('receiving-address').value = record.address;
     $('mine-link').href = './scrypt.html#address=' + encodeURIComponent(record.address);
     $('mine-link').setAttribute('aria-disabled', matchingNode() ? 'false' : 'true');
   }
@@ -36,26 +45,77 @@ function activity() { clearTimeout(idleTimer); if (secret) idleTimer = setTimeou
 function lock(message = 'Wallet locked. Your encrypted backup and receiving address are preserved.') {
   if (pendingBroadcast) say('payment-status','Wallet locked. A payment was submitted and its result may be pending. Keep the transaction ID and refresh before retrying.');
   generation++; request?.abort(); request = null; busy = false; secret?.fill(0); secret = null;
+  restoreCandidate = null;
   clearTimeout(idleTimer); idleTimer = null; clearPasswords(); clearPlan();
   say('wallet-status', message); controls();
 }
 function storageKey() { return PREFIX + network; }
-function load() {
-  lock(); record = null; backupDownloaded = false; $('backup-confirmed').checked = false;
-  try { const value = localStorage.getItem(storageKey()); if (value) record = validateEncryptedWallet(value, network); }
-  catch { say('wallet-status', 'The saved wallet could not be opened. It has not been changed. Restore a valid encrypted backup on a separate browser if needed.'); controls(); return; }
-  say('wallet-status', record ? 'Encrypted wallet found. Unlock to send coins or sign a founder message.' : 'Create a wallet or restore its encrypted backup.');
+function archivePrefix() { return ARCHIVE_PREFIX + network + '.'; }
+function paymentKey(address) { return storageKey() + '.last-payment.' + address; }
+function storedWallets() {
+  const wallets = new Map(), prefix = archivePrefix();
+  for (let index = 0; index < localStorage.length; index++) {
+    const name = localStorage.key(index);
+    if (!name?.startsWith(prefix)) continue;
+    try {
+      const wallet = validateEncryptedWallet(localStorage.getItem(name), network);
+      if (name === prefix + wallet.address) wallets.set(wallet.address, wallet);
+    } catch { /* Leave unreadable encrypted data in storage for recovery. */ }
+  }
+  if (record) wallets.set(record.address, record);
+  return wallets;
+}
+function showWallets() {
+  const list = $('wallet-source'), addresses = [...storedWallets().keys()].sort();
+  const placeholder = document.createElement('option');
+  placeholder.value = ''; placeholder.disabled = true; placeholder.textContent = 'Choose a saved wallet';
+  list.replaceChildren(placeholder);
+  for (const address of addresses) {
+    const option = document.createElement('option'); option.value = address; option.textContent = address; list.append(option);
+  }
+  list.value = record?.address || '';
+  $('wallet-source-section').hidden = !addresses.length;
+}
+function resetWalletView() {
+  backupDownloaded = false; $('backup-confirmed').checked = false;
+  $('send-address').value = ''; $('send-amount').value = '';
+  $('create-section').open = !record;
   say('confirmed-balance', '—'); say('immature-balance', '—'); say('balance-status', 'Balance has not been checked.');
   say('payment-status', 'No payment submitted in this session.'); say('last-transaction', '');
-  try { const last = JSON.parse(localStorage.getItem(storageKey() + '.last-payment') || 'null'); if (last && /^[0-9a-f]{64}$/.test(last.txid || '') && last.address === record?.address) say('last-transaction', 'Last submitted transaction: ' + last.txid + '. Refresh your balance before making another payment.'); } catch {}
+  say('founder-status', 'No founder message signed.');
+  try {
+    const last = record && JSON.parse(localStorage.getItem(paymentKey(record.address)) || localStorage.getItem(storageKey() + '.last-payment') || 'null');
+    if (last && /^[0-9a-f]{64}$/.test(last.txid || '') && last.address === record.address) say('last-transaction', 'Last submitted transaction: ' + last.txid + '. Refresh your balance before making another payment.');
+  } catch { /* A damaged receipt does not prevent unlocking. */ }
   controls();
 }
+function load() {
+  lock(); record = null; activeRaw = null;
+  try {
+    activeRaw = localStorage.getItem(storageKey());
+    if (activeRaw !== null) record = validateEncryptedWallet(activeRaw, network);
+    showWallets();
+    say('wallet-status', record ? 'Encrypted wallet found. Unlock to send coins or sign a founder message.' : 'Select a saved wallet, create one, or restore an encrypted backup.');
+  } catch {
+    $('wallet-source-section').hidden = true;
+    say('wallet-status', 'The saved wallet could not be opened. Its encrypted data is unchanged. Restore a valid backup in another browser if needed.');
+  }
+  resetWalletView();
+}
+function assertStoredWallet() {
+  if (localStorage.getItem(storageKey()) !== activeRaw) throw Error('The selected wallet changed in another tab. Reopen it before continuing.');
+}
 function persist(value) {
-  const checked = validateEncryptedWallet(value, network), previous = localStorage.getItem(storageKey());
-  if (previous) { const existing = validateEncryptedWallet(previous, network); if (existing.address !== checked.address || existing.cipher.data !== checked.cipher.data) throw Error('This browser already holds a different encrypted wallet for this network. Restore on a separate browser to preserve both.'); }
-  const serialized = JSON.stringify(checked); localStorage.setItem(storageKey(), serialized);
+  const checked = validateEncryptedWallet(value, network), serialized = JSON.stringify(checked);
+  assertStoredWallet();
+  // Archive the previous encrypted envelope before moving the active key used by the miner.
+  if (activeRaw !== null && !record) throw Error('The saved wallet is unreadable. Keep its encrypted data and restore in another browser.');
+  if (record && record.address !== checked.address) localStorage.setItem(archivePrefix() + record.address, activeRaw);
+  localStorage.setItem(archivePrefix() + checked.address, serialized);
+  localStorage.setItem(storageKey(), serialized);
   if (localStorage.getItem(storageKey()) !== serialized) throw Error('The browser did not save the encrypted wallet.');
-  record = checked;
+  activeRaw = serialized; record = checked;
+  showWallets(); resetWalletView();
 }
 async function api(path, body, signal) {
   const response = await fetch('./scrypt/' + path, { method: body ? 'POST' : 'GET', headers: body ? { 'Content-Type':'application/json','X-Keeper-Request':'1' } : {}, ...(body ? { body: JSON.stringify(body) } : {}), cache:'no-store', signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(30000)]) : AbortSignal.timeout(15000) });
@@ -81,7 +141,9 @@ async function refreshNode() {
 }
 async function balance(signal) {
   if (!record || !spendEnabled()) throw Error('Connect a matching enabled Doodleverse node to check or spend coins.');
-  return validateWalletBalance(await api('wallet/balance', { address:record.address }, signal), record.address, network);
+  assertStoredWallet();
+  const address = record.address, walletNetwork = network;
+  return validateWalletBalance(await api('wallet/balance', { address }, signal), address, walletNetwork);
 }
 function displayBalance(value) { say('confirmed-balance',formatAtoms(value.confirmedAtoms) + ' DVC'); say('immature-balance',formatAtoms(value.immatureAtoms) + ' DVC'); say('balance-status',`${network} network · checked at block ${value.height}. Pending or immature coins cannot be spent.`); }
 async function operation(action, statusId = 'wallet-status') {
@@ -91,25 +153,63 @@ async function operation(action, statusId = 'wallet-status') {
   finally { if (generation === ownGeneration) { busy = false; request = null; controls(); activity(); } }
 }
 $('create-wallet-form').addEventListener('submit', event => {
-  event.preventDefault(); if (record || busy) return;
+  event.preventDefault(); if (busy || restoreCandidate || (founderMode && record)) return;
   const password = $('new-password').value, repeat = $('repeat-password').value; clearPasswords();
   if (password !== repeat) { say('wallet-status','The two passwords do not match.'); return; }
   operation(async current => {
     say('wallet-status','Creating and encrypting your native wallet…'); const key = generatePrivateKey();
-    try { const saved = await encryptWallet(key,network,password); if (!current()) return; persist(saved); secret = key.slice(); say('wallet-status','Wallet created and unlocked. Download its encrypted backup.'); }
+    try {
+      const saved = await encryptWallet(key,network,password);
+      if (!current()) return;
+      secret?.fill(0); secret = null; clearPlan();
+      persist(saved); secret = key.slice(); say('wallet-status','Wallet created and unlocked. Download its encrypted backup.');
+    }
     finally { key.fill(0); }
   });
 });
 $('unlock-wallet-form').addEventListener('submit', event => {
-  event.preventDefault(); if (!record || secret || busy) return; const password = $('unlock-password').value; clearPasswords();
-  operation(async current => { say('wallet-status','Unlocking locally…'); const key = await decryptWallet(record,password,network); if (!current()) { key.fill(0); return; } secret = key; say('wallet-status','Wallet unlocked in this page. It will lock when hidden or after five idle minutes.'); });
+  event.preventDefault();
+  const candidate = restoreCandidate || record;
+  if (!candidate || secret || busy) return;
+  const password = $('unlock-password').value; clearPasswords();
+  operation(async current => {
+    assertStoredWallet(); say('wallet-status','Unlocking locally…');
+    const key = await decryptWallet(candidate,password,network);
+    try {
+      if (!current()) return;
+      assertStoredWallet();
+      if (restoreCandidate) { persist(candidate); restoreCandidate = null; }
+      secret = key;
+      say('wallet-status','Wallet unlocked in this page. It will lock when hidden or after five idle minutes.');
+    } finally { if (secret !== key) key.fill(0); }
+  });
 });
 $('lock-wallet').addEventListener('click', () => lock());
 $('wallet-network').addEventListener('change', () => { if (busy || founderMode) { $('wallet-network').value = network; return; } if (!Object.hasOwn(WALLET_NETWORKS,$('wallet-network').value)) return; networkChosen = true; network = $('wallet-network').value; load(); refreshNode(); });
+$('wallet-source').addEventListener('change', () => {
+  const selected = $('wallet-source').value;
+  $('wallet-source').value = record?.address || '';
+  if (busy || !selected || selected === record?.address) return;
+  operation(async () => {
+    const wallet = storedWallets().get(selected);
+    if (!wallet) throw Error('This saved wallet is no longer available.');
+    secret?.fill(0); secret = null; restoreCandidate = null; clearPasswords(); clearPlan();
+    persist(wallet);
+    say('wallet-status','Wallet selected. Unlock this wallet to sign.');
+  });
+});
 $('restore-wallet').addEventListener('change', () => {
   const file = $('restore-wallet').files?.[0]; $('restore-wallet').value = ''; if (!file || busy) return;
-  operation(async current => { if (file.size > 4096) throw Error('Choose an encrypted native DVC wallet backup smaller than 4 KB.'); const value = validateEncryptedWallet(await file.text(),network); if (!current()) return; persist(value); secret?.fill(0); secret = null; clearPlan(); backupDownloaded = false; $('backup-confirmed').checked = false; say('wallet-status','Encrypted backup restored. Unlock it privately with its password.'); });
+  lock('Checking encrypted wallet backup…');
+  operation(async current => {
+    if (file.size > 4096) throw Error('Choose an encrypted native DVC wallet backup smaller than 4 KB.');
+    const value = validateEncryptedWallet(await file.text(),network);
+    if (!current()) return;
+    restoreCandidate = value;
+    say('wallet-status', `Enter the backup password to restore ${value.address}.`);
+  });
 });
+$('cancel-restore-wallet').addEventListener('click', () => { if (!busy) lock('Restore cancelled. Unlock a saved wallet when ready.'); });
 function download(value, filename) { const blob = new Blob([JSON.stringify(value,null,2) + '\n'], { type:'application/json' }), url = URL.createObjectURL(blob), link = document.createElement('a'); link.href = url; link.download = filename; link.click(); setTimeout(() => URL.revokeObjectURL(url),1000); }
 $('backup-wallet').addEventListener('click', () => { if (!record || busy) return; download(record,`Doodleverse-${network}-${record.address}-encrypted-wallet.json`); backupDownloaded = true; say('wallet-status','Encrypted backup download requested. Keep the file and its password safe.'); controls(); });
 $('copy-address').addEventListener('click', async () => { if (!record || busy) return; try { await navigator.clipboard.writeText(record.address); say('wallet-status','Receiving address copied.'); } catch { say('wallet-status','Select and copy the receiving address shown above.'); } });
@@ -122,17 +222,18 @@ $('send-form').addEventListener('submit', event => {
   operation(async (current,signal) => {
     const value = await balance(signal); if (!current()) return; displayBalance(value);
     plan = createTransactionPlan({ network,address:record.address,recipient,amount,balance:value });
-    say('review-network',network); say('review-recipient',plan.recipient); say('review-amount',formatAtoms(plan.amountAtoms) + ' DVC'); say('review-fee',formatAtoms(plan.feeAtoms) + ' DVC'); say('review-total',formatAtoms(plan.totalDebitAtoms) + ' DVC'); say('review-change',formatAtoms(plan.changeAtoms) + ' DVC');
-    $('payment-review').hidden = false; say('payment-status','Review the recipient, amount and fee. Nothing has been signed or sent.');
+    say('review-network',network); say('review-sender',plan.address); say('review-recipient',plan.recipient); say('review-amount',formatAtoms(plan.amountAtoms) + ' DVC'); say('review-fee',formatAtoms(plan.feeAtoms) + ' DVC'); say('review-total',formatAtoms(plan.totalDebitAtoms) + ' DVC'); say('review-change',formatAtoms(plan.changeAtoms) + ' DVC');
+    $('payment-review').hidden = false; say('payment-status','Review the sender, recipient, amount and fee before signing.');
   },'payment-status');
 });
 $('cancel-payment').addEventListener('click', () => { if (!busy) { clearPlan(); controls(); say('payment-status','Payment review cancelled. Nothing was sent.'); } });
 $('send-payment').addEventListener('click', () => {
   if (busy || !secret || !plan || !spendEnabled()) return; const reviewed = plan;
   operation(async (current,signal) => {
-    const currentBalance = await balance(signal); if (!current()) return; verifyPlanStillSpendable(reviewed,currentBalance);
+    const currentBalance = await balance(signal); if (!current() || plan !== reviewed) return;
+    assertStoredWallet(); verifyPlanStillSpendable(reviewed,currentBalance);
     const payment = signTransactionPlan(reviewed,secret); clearPlan();
-    localStorage.setItem(storageKey() + '.last-payment',JSON.stringify({ address:record.address,txid:payment.expectedTxid }));
+    localStorage.setItem(paymentKey(reviewed.address),JSON.stringify({ address:reviewed.address,txid:payment.expectedTxid }));
     say('last-transaction','Transaction: ' + payment.expectedTxid); say('payment-status','Submitting the reviewed signed payment…');
     let submitted; const ownBroadcast = { txid:payment.expectedTxid }; pendingBroadcast = ownBroadcast;
     try { submitted = await api('wallet/broadcast',{ rawTransaction:payment.rawTransaction,expectedTxid:payment.expectedTxid },signal); }
@@ -147,11 +248,15 @@ $('send-payment').addEventListener('click', () => {
 $('backup-confirmed').addEventListener('change',controls);
 $('export-founder').addEventListener('click', () => {
   if (busy || !secret || network !== 'main' || !founderMode || !backupDownloaded || !$('backup-confirmed').checked) return;
-  try { const enrollment = createFounderRecipientRecord(secret); verifyFounderRecipientRecord(enrollment); download(enrollment,`Doodleverse-founder-recipient-${record.address}.json`); say('founder-status','Public recipient record signed and download requested. It approves this address for the disclosed allocation; no payment was sent.'); activity(); }
+  try { assertStoredWallet(); const enrollment = createFounderRecipientRecord(secret); verifyFounderRecipientRecord(enrollment); download(enrollment,`Doodleverse-founder-recipient-${record.address}.json`); say('founder-status','Public recipient record signed and download requested. It approves this address for the disclosed allocation; no payment was sent.'); activity(); }
   catch (error) { say('founder-status',error.message); }
 });
 for (const type of ['pointerdown','keydown']) document.addEventListener(type,activity,{ passive:true });
 document.addEventListener('visibilitychange', () => { if (document.hidden) lock('Wallet locked because this page was hidden.'); });
 window.addEventListener('pagehide', () => lock());
-window.addEventListener('storage', event => { if (event.key === null || (event.key === storageKey() && event.newValue !== JSON.stringify(record))) { load(); say('wallet-status','Wallet storage changed in another tab. Reopen it before signing.'); } });
+window.addEventListener('storage', event => {
+  if (event.key === null || (event.key === storageKey() && localStorage.getItem(storageKey()) !== activeRaw)) {
+    load(); say('wallet-status','Wallet storage changed in another tab. Reopen it before signing.');
+  } else if (event.key?.startsWith(archivePrefix())) showWallets();
+});
 load(); refreshNode();

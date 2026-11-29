@@ -39,7 +39,7 @@ function mock(dataDir, extra = {}) {
 }
 
 test('managed Core only accepts bounded concrete peer endpoints and a configured main network', () => {
-  assert.deepEqual(validateCoreOptions({ peers: ['10.0.0.199:38474', '[::1]:18474'] }, manifest).peers, ['10.0.0.199:38474', '[::1]:18474']);
+  assert.deepEqual(validateCoreOptions({ peers: ['10.42.0.7:38474', '[::1]:18474'] }, manifest).peers, ['10.42.0.7:38474', '[::1]:18474']);
   for (const peer of ['example.com:38474', '10.0.0.1:0', '0.0.0.0:38474', '255.255.255.255:38474', '10.0.0.1:38474 -rpcbind=0.0.0.0', '999.1.1.1:38474', 'http://127.0.0.1:38474']) {
     assert.throws(() => validateCoreOptions({ peers: [peer] }, manifest));
   }
@@ -54,14 +54,42 @@ test('managed Core only accepts bounded concrete peer endpoints and a configured
 });
 
 test('managed Core starts without wallet keys or remote RPC and closes exactly once', () => fixture(async dataDir => {
-  const control = mock(dataDir, { peers: ['10.0.0.199:18474'] });
+  const control = mock(dataDir, { peers: ['10.42.0.7:18474'] });
   const core = await startCoreProcess(control.options);
   assert(core.healthy()); assert.equal(core.rpcUrl, 'http://127.0.0.1:18473');
   assert.equal(core.cookieFile, path.join(dataDir, 'regtest', '.cookie'));
-  for (const argument of ['-disablewallet=1', '-txindex=1', '-rpcbind=127.0.0.1', '-rpcallowip=127.0.0.1', '-listen=0', '-connect=10.0.0.199:18474']) assert(control.argumentsUsed.args.includes(argument));
+  for (const argument of ['-disablewallet=1', '-txindex=1', '-rpcbind=127.0.0.1', '-rpcallowip=127.0.0.1', '-listen=0', '-connect=10.42.0.7:18474']) assert(control.argumentsUsed.args.includes(argument));
   assert.equal(control.argumentsUsed.options.shell, false); assert.equal(control.argumentsUsed.options.windowsHide, true);
   await Promise.all([core.close(), core.close()]); assert.equal(control.stopCount, 1); assert.equal(core.healthy(), false);
   assert.equal(JSON.parse(await readFile(path.join(dataDir, 'doodleverse-managed.json'), 'utf8')).genesis, manifest.networks.regtest.hash);
+}));
+
+test('managed default mainnet keeps Pages peers connected and permits normal peer discovery', () => fixture(async dataDir => {
+  const address = '8.8.4.4:38474'; // Mock startup arguments; no network connection.
+  const control = mock(dataDir, {
+    network: 'main',
+    listen: true,
+    async loadDirectory({ genesis, p2pPort }) {
+      assert.equal(genesis, manifest.networks.main.hash);
+      assert.equal(p2pPort, 38474);
+      return { peers: [address], bootstrap: null };
+    },
+    async rpcRequest(port, cookie, method) {
+      if (method === 'stop') { queueMicrotask(() => control.child.emit('exit', 0)); return 'Stopping'; }
+      if (method === 'getblockchaininfo') return { chain: 'main' };
+      if (method === 'getblockhash') return manifest.networks.main.hash;
+      if (method === 'getnetworkinfo') return { subversion: '/DoodleverseCore:1.1.0/' };
+      throw Error('Unexpected test RPC');
+    },
+  });
+  const core = await startCoreProcess(control.options);
+  try {
+    const args = control.argumentsUsed.args;
+    assert(args.includes('-addnode=' + address));
+    assert(args.includes('-listen=1'));
+    assert(args.includes('-rpcbind=127.0.0.1'));
+    assert(!args.some(argument => argument.startsWith('-connect=')));
+  } finally { await core.close(); }
 }));
 
 test('a matching restart preserves data and switching networks refuses before launching', () => fixture(async dataDir => {

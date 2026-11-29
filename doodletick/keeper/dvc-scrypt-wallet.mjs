@@ -10,6 +10,9 @@ const MAX_MONEY = 21000000n * 100000000n;
 const CURVE_ORDER = 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n;
 const HASH = /^[0-9a-f]{64}$/;
 const P2PKH = /^76a914[0-9a-f]{40}88ac$/;
+const P2SH = /^a914[0-9a-f]{40}87$/;
+const INDEX_SCHEMA = 2;
+const MAX_BALANCE_ADDRESSES = 64;
 // Pinned Core consensus/consensus.h: MAX_BLOCK_BASE_SIZE. These chains disable
 // witness and AuxPoW; script creation has no separate 10-kB consensus limit.
 const MAX_BLOCK_BASE_BYTES = 1000000;
@@ -162,9 +165,12 @@ export function createScryptWalletBackend({ rpc, network = 'regtest', dataDir, m
         db.exec('PRAGMA trusted_schema=OFF; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA busy_timeout=3000; PRAGMA max_page_count=' + maxDatabasePages + ';');
         db.exec('CREATE TABLE IF NOT EXISTS metadata (id INTEGER PRIMARY KEY CHECK(id=1), schema_version INTEGER NOT NULL, network TEXT NOT NULL, genesis TEXT NOT NULL, height INTEGER NOT NULL, tip TEXT NOT NULL, entries INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS utxos (txid TEXT NOT NULL, vout INTEGER NOT NULL, script TEXT NOT NULL, atoms TEXT NOT NULL, height INTEGER NOT NULL, coinbase INTEGER NOT NULL, PRIMARY KEY(txid,vout)) WITHOUT ROWID; CREATE INDEX IF NOT EXISTS utxos_script ON utxos(script);');
         let meta = db.prepare('SELECT * FROM metadata WHERE id=1').get();
-        if (!meta) { db.prepare('INSERT INTO metadata VALUES(1,1,?,?,0,?,0)').run(network, genesis, genesis); meta = db.prepare('SELECT * FROM metadata WHERE id=1').get(); }
-        if (meta.schema_version !== 1 || meta.network !== network || meta.genesis !== genesis || !int(meta.height) || !HASH.test(meta.tip) || !int(meta.entries, maxIndexEntries)) throw failure('The saved wallet index belongs to another network or needs repair.');
+        if (!meta) { db.prepare('INSERT INTO metadata VALUES(1,?,?,?,0,?,0)').run(INDEX_SCHEMA, network, genesis, genesis); meta = db.prepare('SELECT * FROM metadata WHERE id=1').get(); }
+        if (![1, INDEX_SCHEMA].includes(meta.schema_version) || meta.network !== network || meta.genesis !== genesis || !int(meta.height) || !HASH.test(meta.tip) || !int(meta.entries, maxIndexEntries)) throw failure('The saved wallet index belongs to another network or needs repair.');
         if (db.prepare('SELECT count(*) AS count FROM utxos').get().count !== meta.entries) throw failure('The wallet index needs repair before balances can be shown.');
+        // Version 1 omitted P2SH outputs. Replay the derived public index from
+        // genesis so tracked script addresses also include older payments.
+        if (meta.schema_version === 1) reset(db);
         await chmod(file, 0o600);
         database = db; return db;
       } catch (error) { try { db?.close(); } catch {} throw error; }
@@ -187,7 +193,12 @@ export function createScryptWalletBackend({ rpc, network = 'regtest', dataDir, m
     try { const result = work(); db.exec('COMMIT'); return result; }
     catch (error) { try { db.exec('ROLLBACK'); } catch {} throw error; }
   }
-  function reset(db) { transaction(db, () => { db.exec('DELETE FROM utxos'); db.prepare('UPDATE metadata SET height=0,tip=?,entries=0 WHERE id=1').run(genesis); }); }
+  function reset(db) {
+    transaction(db, () => {
+      db.exec('DELETE FROM utxos');
+      db.prepare('UPDATE metadata SET schema_version=?,height=0,tip=?,entries=0 WHERE id=1').run(INDEX_SCHEMA, genesis);
+    });
+  }
   function indexBlock(db, block, expectedHash, previous) {
     if (!block || block.hash !== expectedHash || block.height !== previous.height + 1 || block.previousblockhash !== previous.tip || !int(block.confirmations) || block.confirmations < 1) throw syncing(previous.height, block?.height);
     validateBlockWireBounds(block);
@@ -209,7 +220,7 @@ export function createScryptWalletBackend({ rpc, network = 'regtest', dataDir, m
           if (output.n !== outputIndex) throw failure('The node returned an invalid output index.');
           transactionAtoms += atoms;
           if (transactionAtoms > MAX_MONEY) throw failure('The node returned an out-of-range transaction total.');
-          if (atoms && P2PKH.test(script)) {
+          if (atoms && (P2PKH.test(script) || P2SH.test(script))) {
             if (++count > maxIndexEntries) throw failure('The wallet index reached its configured capacity. Balances are unavailable until the operator expands it.');
             insert.run(tx.txid, outputIndex, script, atoms.toString(), block.height, coinbase ? 1 : 0);
           }
@@ -253,6 +264,47 @@ export function createScryptWalletBackend({ rpc, network = 'regtest', dataDir, m
     return true;
   }
   return {
+    total(addresses) {
+      return serial(async () => {
+        if (!Array.isArray(addresses) || addresses.length < 1 || addresses.length > MAX_BALANCE_ADDRESSES) invalid('Enter 1 to 64 native Doodleverse addresses.');
+        const requested = new Map();
+        for (const address of addresses) {
+          let script;
+          try { script = addressScript(address, network).toString('hex'); } catch { invalid('Use native Doodleverse addresses from this network.'); }
+          requested.set(script, address);
+        }
+        const { db, height, tip } = await synchronize();
+        const matureHeight = height - SCRYPT_WALLET_POLICY.maturity + 1;
+        // This is the confirmed chain snapshot. The spend view separately asks
+        // Core to exclude outputs used by a pending transaction.
+        const slots = Array.from(requested, () => '?').join(',');
+        const statement = db.prepare(`
+          SELECT script, SUM(CAST(atoms AS INTEGER)) AS total,
+                 SUM(CASE WHEN coinbase = 1 AND height > ? THEN CAST(atoms AS INTEGER) ELSE 0 END) AS immature,
+                 MAX(CASE WHEN typeof(height) <> 'integer' OR height NOT BETWEEN 1 AND ?
+                               OR typeof(coinbase) <> 'integer' OR coinbase NOT IN (0,1)
+                               OR atoms <> CAST(CAST(atoms AS INTEGER) AS TEXT) OR CAST(atoms AS INTEGER) < 1
+                          THEN 1 ELSE 0 END) AS invalid_row
+          FROM utxos WHERE script IN (${slots}) GROUP BY script
+        `);
+        statement.setReadBigInts(true);
+        const amounts = new Map(statement.all(matureHeight, height, ...requested.keys()).map(row => [row.script, row]));
+        const balances = [];
+        let confirmedAtoms = 0n, immatureAtoms = 0n;
+        for (const [script, address] of requested) {
+          const row = amounts.get(script);
+          if (row?.invalid_row) throw failure('The saved wallet index needs repair.');
+          const immature = row?.immature ?? 0n;
+          const confirmed = (row?.total ?? 0n) - immature;
+          confirmedAtoms += confirmed;
+          immatureAtoms += immature;
+          balances.push({ address, confirmedAtoms: confirmed.toString(), immatureAtoms: immature.toString() });
+        }
+        if (await rpc('getbestblockhash') !== tip) throw syncing(height, height);
+        if (confirmedAtoms + immatureAtoms > MAX_MONEY) throw failure('The node returned an out-of-range wallet balance.');
+        return { network, genesis, height, tip, addressCount: balances.length, confirmedAtoms: confirmedAtoms.toString(), immatureAtoms: immatureAtoms.toString(), balances, syncing: false };
+      });
+    },
     balance(address) {
       return serial(async () => {
         let script;

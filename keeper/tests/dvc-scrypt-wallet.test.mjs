@@ -22,6 +22,8 @@ function address(prefix = 112, payload = hash160(publicKey)) {
   return result;
 }
 const recipient = address(112, Buffer.alloc(20, 42)), owner = address(), script = addressScript(owner, 'regtest').toString('hex'), recipientScript = addressScript(recipient, 'regtest').toString('hex');
+const scriptAddress = address(SCRYPT_NETWORKS.regtest.p2sh, Buffer.alloc(20, 7));
+const scriptHash = addressScript(scriptAddress, 'regtest').toString('hex');
 const uint32 = value => { const bytes = Buffer.alloc(4); bytes.writeUInt32LE(value); return bytes; };
 const uint64 = value => { const bytes = Buffer.alloc(8); bytes.writeBigUInt64LE(BigInt(value)); return bytes; };
 function serializedFixtureTransaction(tx) {
@@ -136,6 +138,88 @@ test('index distinguishes immature and mature rewards and omits mempool-spent in
   state.mempoolSpent.add(firstCoinbaseId + ':0');
   result = await wallet.balance(owner); assert.equal(result.confirmedAtoms, '0'); assert.deepEqual(result.utxos, []);
   state.mempoolSpent.clear(); assert.equal((await wallet.balance(owner)).confirmedAtoms, '5000000000');
+});
+
+test('aggregate balances use one confirmed snapshot without spending RPCs or double-counting addresses', async t => {
+  const { wallet, append, state } = await backend(t, { maxWalletUtxos: 1 });
+  append();
+  append({ rewardScript: scriptHash, extraCoinbaseOutputs: [{ value: '0.00000001', scriptPubKey: { hex: script } }] });
+  for (let i = 3; i <= 30; i++) append({ reward: '0' });
+  state.mempoolSpent.add(firstCoinbaseId + ':0');
+  const requested = [owner, scriptAddress, recipient, owner];
+  assert.deepEqual(await wallet.total(requested), {
+    network: 'regtest', genesis, height: 30, tip: state.blocks.at(-1).hash, addressCount: 3,
+    confirmedAtoms: '5000000000', immatureAtoms: '5000000001',
+    balances: [
+      { address: owner, confirmedAtoms: '5000000000', immatureAtoms: '1' },
+      { address: scriptAddress, confirmedAtoms: '0', immatureAtoms: '5000000000' },
+      { address: recipient, confirmedAtoms: '0', immatureAtoms: '0' },
+    ],
+    syncing: false,
+  });
+
+  append({ reward: '0', payments: [
+    { vin: [{ txid: firstCoinbaseId, vout: 0 }], vout: [{ n: 0, value: '49.99999999', scriptPubKey: { hex: recipientScript } }] },
+  ] });
+  const after = await wallet.total(requested);
+  assert.equal(after.confirmedAtoms, '10000000000');
+  assert.equal(after.immatureAtoms, '0');
+  assert.deepEqual(after.balances, [
+    { address: owner, confirmedAtoms: '1', immatureAtoms: '0' },
+    { address: scriptAddress, confirmedAtoms: '5000000000', immatureAtoms: '0' },
+    { address: recipient, confirmedAtoms: '4999999999', immatureAtoms: '0' },
+  ]);
+  assert.ok(!state.calls.some(call => ['gettxout', 'getrawtransaction'].includes(call.method)));
+});
+
+test('aggregate balance requests reject invalid lists before scanning and retry if the tip moves', async t => {
+  const chain = fixture(), baseRpc = chain.rpc;
+  let tipReads = 0;
+  chain.rpc = async (method, params) => {
+    if (method === 'getbestblockhash' && ++tipReads === 2) chain.append({ rewardScript: recipientScript });
+    return baseRpc(method, params);
+  };
+  const { wallet, state } = await backend(t, {}, chain);
+  for (const invalid of [owner, [], Array(65).fill(owner), [owner, null], [owner, 'broken'], [owner, address(31)]]) {
+    await assert.rejects(wallet.total(invalid), error => error.status === 400);
+  }
+  assert.equal(state.calls.length, 0);
+  chain.append();
+  await assert.rejects(wallet.total([owner, recipient]), error => error.syncing && error.status === 503);
+  const latest = await wallet.total([owner, recipient]);
+  assert.equal(latest.tip, state.blocks.at(-1).hash);
+  assert.equal(latest.height, 2);
+  assert.equal(latest.immatureAtoms, '10000000000');
+});
+
+test('existing index metadata triggers a bounded rebuild for historical script-address balances', async t => {
+  const { wallet, append, state, directory, rpc } = await backend(t);
+  append();
+  append({ rewardScript: scriptHash });
+  await wallet.total([owner]);
+  await wallet.close();
+  const db = new DatabaseSync(path.join(directory, 'scrypt-wallet-index/regtest.sqlite'));
+  try {
+    // Recreate the old coverage at the same saved tip.
+    db.prepare('DELETE FROM utxos WHERE script=?').run(scriptHash);
+    db.exec('UPDATE metadata SET schema_version=1,entries=(SELECT count(*) FROM utxos) WHERE id=1');
+  } finally { db.close(); }
+
+  const migrated = createScryptWalletBackend({ rpc, dataDir: directory, backgroundSync: false, maxBlocksPerSync: 1 });
+  try {
+    await assert.rejects(migrated.total([owner, scriptAddress]), error => error.syncing && error.height === 1 && error.targetHeight === 2);
+    const recovered = await migrated.total([owner, scriptAddress]);
+    assert.equal(recovered.immatureAtoms, '10000000000');
+    assert.equal(recovered.balances[1].immatureAtoms, '5000000000');
+    await assert.rejects(migrated.balance(scriptAddress), /P2PKH/);
+  } finally { await migrated.close(); }
+
+  const reopened = createScryptWalletBackend({ rpc, dataDir: directory });
+  try {
+    state.calls.length = 0;
+    assert.equal((await reopened.total([scriptAddress])).immatureAtoms, '5000000000');
+    assert.ok(!state.calls.some(call => call.method === 'getblock'));
+  } finally { await reopened.close(); }
 });
 
 test('consensus-sized coinbases with many outputs and long unspendable scripts do not halt indexing', async t => {
@@ -305,8 +389,12 @@ test('confirmed retry receipts need an active block and Core rejection never bec
 });
 
 test('HTTP wallet surface rejects missing protection, duplicate/secret fields and unsupported requests', async t => {
-  let calls = 0;
-  const handler = createScryptWalletHttpHandler({ wallet: { balance: async received => { calls++; assert.equal(received, owner); return { confirmedAtoms: '0' }; }, broadcast: async () => { throw Error('unexpected'); } } });
+  let calls = 0, totals = 0;
+  const handler = createScryptWalletHttpHandler({ wallet: {
+    balance: async received => { calls++; assert.equal(received, owner); return { confirmedAtoms: '0' }; },
+    total: async received => { totals++; assert.deepEqual(received, [owner, recipient]); return { confirmedAtoms: '0', addressCount: 2 }; },
+    broadcast: async () => { throw Error('unexpected'); },
+  } });
   const server = http.createServer(async (req, res) => { if (!await handler(req, res, new URL(req.url, 'http://localhost'))) { res.writeHead(404); res.end(); } });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve)); t.after(() => new Promise(resolve => server.close(resolve)));
   const base = 'http://127.0.0.1:' + server.address().port;
@@ -317,6 +405,17 @@ test('HTTP wallet surface rejects missing protection, duplicate/secret fields an
   assert.equal((await fetch(base + '/scrypt/wallet/balance')).status, 400);
   assert.equal((await post('{}', { 'X-Keeper-Request': '1' }, '/scrypt/wallet/balance?address=x')).status, 400);
   const result = await post(JSON.stringify({ address: owner })); assert.equal(result.status, 200); assert.equal(result.headers.get('cache-control'), 'no-store'); assert.equal(calls, 1);
+  const totalRoute = '/scrypt/wallet/total', protectedRequest = { 'X-Keeper-Request': '1' };
+  const addresses = [owner, recipient];
+  assert.equal((await post(JSON.stringify({ addresses }), {}, totalRoute)).status, 403);
+  for (const body of ['{"addresses":[],"addresses":[]}', JSON.stringify({ addresses, privateKey: 'do-not-send' }), JSON.stringify({ addresses: ['x'.repeat(4100)] })]) {
+    assert.equal((await post(body, protectedRequest, totalRoute)).status, 400);
+  }
+  const summary = await post(JSON.stringify({ addresses }), protectedRequest, totalRoute);
+  assert.equal(summary.status, 200);
+  assert.equal(summary.headers.get('cache-control'), 'no-store');
+  assert.deepEqual(await summary.json(), { confirmedAtoms: '0', addressCount: 2 });
+  assert.equal(totals, 1);
 });
 
 test('HTTP catch-up exposes retryable sync state instead of a misleading zero balance', async t => {

@@ -2,6 +2,11 @@
 import { parseStrictJSON } from './public/dvc-core.mjs';
 
 export function createScryptWalletHttpHandler({ wallet, now = Date.now }) {
+  const operations = new Map([
+    ['/scrypt/wallet/balance', { fields: 'address', limit: 256, run: value => wallet.balance(value.address) }],
+    ['/scrypt/wallet/total', { fields: 'addresses', limit: 4096, run: value => wallet.total(value.addresses) }],
+    ['/scrypt/wallet/broadcast', { fields: 'expectedTxid,rawTransaction', limit: 66000, run: value => wallet.broadcast(value.rawTransaction, value.expectedTxid) }],
+  ]);
   let interval = 0, requests = 0, active = 0;
   return async (req, res, url) => {
     if (!url.pathname.startsWith('/scrypt/wallet/')) return false;
@@ -9,7 +14,7 @@ export function createScryptWalletHttpHandler({ wallet, now = Date.now }) {
       res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', ...(value.retryAfter ? { 'Retry-After': String(value.retryAfter) } : {}) });
       res.end(JSON.stringify(value)); return true;
     };
-    const operation = url.pathname === '/scrypt/wallet/balance' ? 'balance' : url.pathname === '/scrypt/wallet/broadcast' ? 'broadcast' : null;
+    const operation = operations.get(url.pathname);
     if (!operation) return send(404, { error: 'Not found.' });
     if (req.method !== 'POST' || url.search) return send(400, { error: 'Invalid wallet request.' });
     // The embedding Keeper/HA gateway retains host, origin and ingress checks.
@@ -19,7 +24,7 @@ export function createScryptWalletHttpHandler({ wallet, now = Date.now }) {
     if (++requests > 60 || active >= 2) return send(429, { error: 'Too many wallet requests. Retry shortly.', retryAfter: 2 });
     active++;
     try {
-      const limit = operation === 'balance' ? 256 : 66000;
+      const { fields, limit, run } = operation;
       const body = await new Promise((resolve, reject) => {
         const chunks = []; let size = 0, finished = false;
         const finish = (fn, value) => {
@@ -34,9 +39,8 @@ export function createScryptWalletHttpHandler({ wallet, now = Date.now }) {
       });
       let value;
       try { value = parseStrictJSON(body, { maxBytes: limit }); } catch { return send(400, { error: 'Invalid wallet JSON.' }); }
-      const fields = operation === 'balance' ? 'address' : 'expectedTxid,rawTransaction';
       if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).sort().join(',') !== fields) return send(400, { error: 'Unexpected wallet fields. Never send passwords or private keys.' });
-      return send(200, operation === 'balance' ? await wallet.balance(value.address) : await wallet.broadcast(value.rawTransaction, value.expectedTxid));
+      return send(200, await run(value));
     } catch (error) {
       const known = ['DVC_SCRYPT_WALLET', 'DVC_SCRYPT', 'DVC_SCRYPT_INVALID'].includes(error.code);
       return send(known ? error.status || 400 : 503, { error: known ? error.message : 'The native wallet connection is unavailable.', ...(error.syncing === true ? { syncing: true, height: error.height, targetHeight: error.targetHeight, retryAfter: 2 } : {}) });

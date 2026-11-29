@@ -30,3 +30,67 @@
 @media(max-width:600px){.keeper-atmosphere{margin:12px 16px 0}.keeper-atmosphere-grid{padding:0 12px 12px}}
 
 .dvc-peer{margin:24px 0;padding:18px;border:1px solid var(--line);border-radius:12px}.dvc-peer summary{cursor:pointer;font-weight:700}.dvc-peer label{display:block;margin:12px 0}.dvc-peer textarea{display:block;width:100%;box-sizing:border-box;font:12px monospace;overflow-wrap:anywhere}.dvc-peer p{line-height:1.5}
+
+#dvc-account-open {
+  display: grid;
+  gap: 3px;
+  min-height: 40px;
+  padding: 5px 10px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--night-raised, #f0f4e3);
+  color: var(--ink);
+  text-align: left;
+}
+#dvc-account-open:hover { border-color: currentColor; }
+#dvc-account-amount { font-size: 13px; font-variant-numeric: tabular-nums; }
+#dvc-account-dialog {
+  width: min(620px, calc(100% - 24px));
+  max-width: none;
+  max-height: calc(100dvh - 24px);
+  padding: clamp(15px, 4vw, 28px);
+  overflow: auto;
+}
+#dvc-account-dialog .dialog-top { align-items: center; }
+#dvc-account-dialog h2 { margin: 0; }
+#dvc-account-dialog h3 { font-weight: 650; margin-bottom: 10px; }
+#dvc-account-dialog section { border-top: 1px solid var(--line); padding-top: 14px; margin-top: 14px; }
+#dvc-account-status, .dvc-account-help { font-size: 12px; color: var(--muted); }
+#dvc-account-dialog label { display: block; font-size: 12px; min-width: 0; }
+#dvc-account-dialog input {
+  display: block;
+  width: 100%;
+  min-height: 42px;
+  margin: 5px 0 8px;
+  padding: 8px 10px;
+  background: var(--night-input, var(--paper));
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  color: var(--ink);
+  font-size: 14px;
+}
+.dvc-account-list { list-style: none; display: grid; gap: 6px; padding: 0; margin: 10px 0; }
+.dvc-account-list:empty, .dvc-account-result:empty { display: none; }
+.dvc-account-list li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 10px;
+  background: var(--night-raised, var(--paper));
+  border: 1px solid var(--line);
+  border-radius: 7px;
+}
+.dvc-account-list code, .dvc-account-result { font-size: 13px; overflow-wrap: anywhere; }
+.dvc-account-list small { display: block; margin-top: 3px; font-size: 12px; }
+.dvc-account-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.dvc-account-fields { display: grid; grid-template-columns: minmax(110px, 1fr) 2fr; gap: 8px; }
+.dvc-account-wallet-link { display: inline-block; font-size: 13px; margin-top: 12px; }
+@media (max-width: 1000px) {
+  .topbar:has(#dvc-account-open:not([hidden])) { height: auto; min-height: 60px; padding-block: 7px; flex-wrap: wrap; gap: 6px; }
+  .topbar:has(#dvc-account-open:not([hidden])) .top-meta { flex-wrap: wrap; gap: 8px; }
+}
+@media (max-width: 420px) {
+  #dvc-account-dialog input { font-size: 16px; }
+  .dvc-account-fields { grid-template-columns: 1fr; gap: 0; }
+}
