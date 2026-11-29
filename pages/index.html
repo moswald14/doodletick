@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="referrer" content="no-referrer">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+    <title>Doodleverse GPU mining</title>
+    <link rel="stylesheet" href="./site.css">
+    <script type="module" src="./site.js"></script>
+  </head>
+  <body>
+    <header class="site-header shell">
+      <a class="brand" href="./">Doodleverse</a>
+      <a href="https://github.com/moswald14/doodletick">Source code</a>
+    </header>
+    <main class="shell">
+      <div class="intro">
+        <h1>GPU mining</h1>
+        <p>Find a Doodleverse full node and open its Keeper to mine with your GPU.</p>
+      </div>
+      <section class="panel connect" aria-labelledby="connect-title">
+        <h2 id="connect-title">Connect to a Keeper</h2>
+        <form id="connect-form">
+          <label for="keeper-url">Keeper web address</label>
+          <div class="connect-row">
+            <input id="keeper-url" type="url" inputmode="url" placeholder="http://127.0.0.1:4329" maxlength="4096"
+              aria-describedby="connect-help connect-error" autocomplete="off" autocapitalize="none" spellcheck="false" required>
+            <button id="open-miner" type="submit" disabled>Open miner</button>
+          </div>
+          <p id="connect-help" class="hint">Use your Keeper’s HTTPS address or its local loopback address.</p>
+          <p id="connect-error" class="form-error" role="alert" hidden></p>
+        </form>
+        <noscript><p>Enable JavaScript to open the miner from this page.</p></noscript>
+      </section>
+      <div class="resources">
+        <section class="panel" aria-labelledby="directory-title">
+          <div class="panel-heading">
+            <h2 id="directory-title">Public full nodes</h2>
+            <a href="./network.json">Directory JSON</a>
+          </div>
+          <p id="directory-status" role="status">Checking the node directory…</p>
+          <div id="listed-miners" hidden>
+            <h3>Web miners</h3>
+            <ul id="miners"></ul>
+          </div>
+          <div id="listed-peers" hidden>
+            <h3>Peer addresses for Keeper sync</h3>
+            <ul id="peers"></ul>
+          </div>
+          <div id="starter-blocks" hidden>
+            <h3 id="starter-title"></h3>
+            <p class="hint">Updated Keepers verify the published starter blocks and use full nodes for ongoing sync.</p>
+          </div>
+        </section>
+        <section class="panel" aria-labelledby="guide-title">
+          <h2 id="guide-title">Start mining</h2>
+          <ol class="steps">
+            <li>Open your local Keeper or a full node listed here.</li>
+            <li>Choose the public reward address saved to your local Keeper account.</li>
+            <li>Start the GPU miner. Accepted blocks pay rewards to that address.</li>
+          </ol>
+          <a href="https://github.com/moswald14/doodletick/releases/latest">Download Keeper</a>
+        </section>
+      </div>
+    </main>
+  </body>
+</html>

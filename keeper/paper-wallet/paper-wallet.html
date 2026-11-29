@@ -30,8 +30,12 @@
         <div>
           <p class="label">Share this</p>
           <h2 id="receiving-title">Receiving address</h2>
-          <p class="note">Use this address in the miner or give it to someone sending you DVC.</p>
-          <code id="address" dir="ltr">Your address will appear here.</code>
+          <p class="note">Paste this public address into the Mushroom Miner’s receiving address field, or share it to receive DVC.</p>
+          <code id="address" dir="ltr" tabindex="-1">Your address will appear here.</code>
+          <div class="screen copy-address">
+            <button id="copy-address" type="button" disabled>Copy receiving address</button>
+            <p id="copy-status" class="note" role="status"></p>
+          </div>
         </div>
         <div id="address-qr" class="qr"></div>
       </section>

@@ -7,11 +7,22 @@
 <p id="network-description">Real Scrypt proofs, checked by your own Doodleverse node. Check the connected network below before mining.</p></section>
 <div class="garden" aria-hidden="true"><div class="stars">✧ · ✧ · ✧</div><div class="mushroom"><div class="cap">✦</div><div class="stem"></div></div><div class="soil"></div></div>
 <section class="panel"><div class="mining-panel-heading">
-<h2>Your mining patch</h2>
+<h2>GPU mining</h2>
 <a class="paper-wallet-download" href="./scrypt-paper-wallet.html" download="Doodleverse-Paper-Wallet.html">Paper wallet maker <span aria-hidden="true">↓</span></a>
 </div><p id="network" role="status">Checking your node…</p>
-<form id="mining-form"><label for="address">Doodleverse receiving address</label><input id="address" name="address" autocomplete="off" spellcheck="false" maxlength="35" placeholder="Address from your native Doodleverse wallet" required>
-<p class="hint">A receiving address is enough to mine. Open the downloaded paper wallet maker offline, or <a href="./scrypt-wallet.html">create or restore a wallet in Keeper</a>. Mined rewards mature after 30 confirmations.</p>
+<p id="node-readiness" class="hint" role="status" hidden>The node is syncing and needs a recent block before mining can start.</p>
+<section class="mempool" aria-labelledby="mempool-heading">
+<h3 id="mempool-heading">Node mempool</h3>
+<p id="mempool-status" role="status">Checking pending transactions…</p>
+</section>
+<form id="mining-form">
+<div class="reward-panel">
+<div class="reward-heading"><label for="address">Reward address</label><p class="hint" id="reward-profile">Checking local Keeper vault…</p></div>
+<input id="address" name="address" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="128" aria-describedby="reward-profile address-help address-status" placeholder="Public Doodleverse receiving address" required>
+<div class="reward-actions"><button id="use-wallet-address" type="button" hidden>Use native wallet address</button><button id="check-address" type="button">Check address</button><button id="save-address" type="button" disabled>Save address</button></div>
+<p id="address-status" class="hint" role="status"></p>
+<p id="address-help" class="hint">Rewards go to this public address and mature after 30 confirmations. Keep private keys offline.</p>
+</div>
 <div class="settings"><div><label for="algorithm">Algorithm</label><select id="algorithm"><option value="scrypt">Scrypt 1024/1/1</option></select></div><div><label for="intensity">GPU intensity</label><select id="intensity"><option value="eco">Eco — 64 nonces per batch</option><option value="balanced">Balanced — 128 nonces per batch</option></select></div></div>
 <label class="toggle"><input type="checkbox" id="keep-mining" role="switch"><span>Keep mining and submit found blocks automatically</span></label>
 <p class="hint">Starts only when you press MINE NOW or run the mine command. Pauses when this tab is hidden; start again to resume. Scrypt is the chain’s fixed algorithm.</p>

@@ -5,11 +5,24 @@ import { request } from 'node:http';
 import { isIP } from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { loadCoreNetworkDirectory } from './core-network-directory.mjs';
 
 const DEFAULT_MANIFEST = fileURLToPath(new URL('./core-source/chain-manifest.json', import.meta.url));
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 const problem = message => Object.assign(new Error(message), { code: 'DVC_CORE_PROCESS' });
 const networkNames = new Set(['main', 'test', 'regtest']);
+const SECONDS_PER_DAY = 86400;
+const RECOVERY_WINDOW_PADDING = 900;
+
+function stalledTipWindow({ height, hash, time }, options, now) {
+  const age = Math.floor(now() / 1000) - time;
+  if (options.network !== 'main' || options.listen || options.peers.length !== 1
+    || !Number.isSafeInteger(height) || height < 1 || !/^[0-9a-f]{64}$/.test(hash)
+    || !Number.isSafeInteger(time) || age < SECONDS_PER_DAY || age > 90 * SECONDS_PER_DAY) {
+    throw problem('Chain recovery needs a verified main-network tip and one explicit peer.');
+  }
+  return age + RECOVERY_WINDOW_PADDING;
+}
 
 export function validateCoreOptions({ network = 'regtest', peers = [], listen = false } = {}, manifest) {
   if (!networkNames.has(network) || !manifest?.networks?.[network]) throw problem('Select a supported Doodleverse network.');
@@ -32,7 +45,7 @@ export function validateCoreOptions({ network = 'regtest', peers = [], listen = 
 }
 
 async function rpc(port, cookieFile, method, params = []) {
-  if (!['getblockchaininfo', 'getblockhash', 'getnetworkinfo', 'stop'].includes(method)) throw problem('Unsupported internal node operation.');
+  if (!['getblockchaininfo', 'getblockhash', 'getnetworkinfo', 'submitblock', 'verifychain', 'stop'].includes(method)) throw problem('Unsupported internal node operation.');
   const cookieStat = await lstat(cookieFile);
   if (!cookieStat.isFile() || cookieStat.isSymbolicLink() || cookieStat.size > 512) throw problem('The node authentication file is invalid.');
   const cookie = (await readFile(cookieFile, 'utf8')).trim();
@@ -81,9 +94,22 @@ async function initializeData(dataDir, network, chain) {
   return configFile;
 }
 
+async function importStarterBlocks(chain, bootstrap, request) {
+  if (!bootstrap || !Number.isSafeInteger(chain.blocks) || chain.blocks < 0 || chain.blocks >= bootstrap.height) return;
+  const localTip = chain.blocks === 0 ? bootstrap.genesis : bootstrap.blocks[chain.blocks - 1].hash;
+  if (localTip !== chain.bestblockhash) return;
+  for (const [index, block] of bootstrap.blocks.entries()) {
+    const height = index + 1;
+    if (height <= chain.blocks) continue;
+    const result = await request('submitblock', [block.hex]);
+    if (result !== null && result !== 'duplicate') return;
+    if (await request('getblockhash', [height]) !== block.hash) return;
+  }
+}
+
 export async function startCoreProcess({ binary = '/usr/local/bin/doodleverse-core', dataDir = '/data/doodleverse-core', network = 'regtest', peers = [], listen = false,
-  manifestFile = DEFAULT_MANIFEST, rpcPort, p2pPort, startupTimeoutMs = 60000, onUnexpectedExit = () => {}, signal,
-  spawnProcess = spawn, rpcRequest = rpc, pause = delay } = {}) {
+  manifestFile = DEFAULT_MANIFEST, rpcPort, p2pPort, startupTimeoutMs = 60000, recoveryTip, onUnexpectedExit = () => {}, signal, now = Date.now,
+  spawnProcess = spawn, rpcRequest = rpc, pause = delay, loadDirectory = loadCoreNetworkDirectory } = {}) {
   const aborted = () => Object.assign(new Error('Doodleverse node startup was cancelled. Its data was preserved.'), { name: 'AbortError', code: 'ABORT_ERR' });
   const checkAbort = () => { if (signal?.aborted) throw aborted(); };
   const duringStartup = pending => {
@@ -101,6 +127,7 @@ export async function startCoreProcess({ binary = '/usr/local/bin/doodleverse-co
   checkAbort();
   const manifest = JSON.parse(await readFile(manifestFile, 'utf8'));
   const options = validateCoreOptions({ network, peers, listen }, manifest);
+  const maxTipAge = recoveryTip ? stalledTipWindow(recoveryTip, options, now) : null;
   const corePath = path.resolve(binary), directory = path.resolve(dataDir);
   const binaryStat = await lstat(corePath);
   if (!binaryStat.isFile() || binaryStat.isSymbolicLink()) throw problem('The bundled node executable is missing or linked.');
@@ -109,14 +136,18 @@ export async function startCoreProcess({ binary = '/usr/local/bin/doodleverse-co
   if (rpcNumber === p2pNumber || !Number.isFinite(startupTimeoutMs) || startupTimeoutMs < 1 || startupTimeoutMs > 180000) throw problem('Invalid node startup limits.');
   checkAbort();
   const configFile = await initializeData(directory, network, options.chain);
+  const listing = network === 'main' && !recoveryTip
+    ? await duringStartup(loadDirectory({ genesis: options.chain.hash, p2pPort: options.chain.p2p_port, signal })) : null;
+  const peerEndpoints = options.peers.length ? options.peers : (listing?.peers || []);
   const suffix = network === 'main' ? '' : network === 'test' ? 'testnet-dvc' : 'regtest';
   const cookieFile = path.join(directory, suffix, '.cookie');
   const args = [`-datadir=${directory}`, `-conf=${configFile}`, '-daemon=0', '-server=1', '-disablewallet=1', '-txindex=1', '-rest=0',
     '-rpcbind=127.0.0.1', '-rpcallowip=127.0.0.1', `-rpcport=${rpcNumber}`, `-port=${p2pNumber}`,
     `-listen=${listen ? 1 : 0}`, ...(listen ? ['-bind=0.0.0.0'] : []), '-dnsseed=0', '-discover=0', '-upnp=0', '-onion=0',
     '-maxconnections=16', '-maxmempool=64', '-dbcache=64', '-par=2', '-printtoconsole=0', '-shrinkdebugfile=1',
+    ...(maxTipAge === null ? [] : [`-maxtipage=${maxTipAge}`]),
     ...(network === 'regtest' ? ['-regtest=1'] : network === 'test' ? ['-testnet=1'] : []),
-    ...options.peers.map(peer => `-connect=${peer}`)];
+    ...peerEndpoints.map(peer => `-connect=${peer}`)];
   checkAbort();
   const child = spawnProcess(corePath, args, { cwd: directory, windowsHide: true, stdio: 'ignore', shell: false });
   let exited = false, ready = false, closing = false, spawnFailed = false, closePromise;
@@ -149,6 +180,19 @@ export async function startCoreProcess({ binary = '/usr/local/bin/doodleverse-co
         ]));
         checkAbort();
         if (chain?.chain !== network || genesis !== options.chain.hash || !/^\/DoodleverseCore:/.test(info?.subversion || '')) throw problem('The local node does not match the bundled Doodleverse network.');
+        if (recoveryTip) {
+          const matches = chain.blocks === recoveryTip.height && chain.headers === recoveryTip.height
+            && chain.bestblockhash === recoveryTip.hash && chain.initialblockdownload === false;
+          if (!matches || await duringStartup(rpcRequest(rpcNumber, cookieFile, 'verifychain', [4, Math.min(chain.blocks, 144)])) !== true) {
+            throw problem('The local chain does not match the verified recovery tip. Start normally and recheck both nodes.');
+          }
+        }
+        if (listing?.bootstrap) {
+          // Core checks every block. A prefix mismatch leaves ordinary peer sync in control.
+          const request = (method, params) => duringStartup(rpcRequest(rpcNumber, cookieFile, method, params));
+          await importStarterBlocks(chain, listing.bootstrap, request).catch(() => {});
+          checkAbort();
+        }
         if (exited) throw problem('The Doodleverse node exited during startup. Its data was preserved.');
         ready = true;
         return { network, dataDir: directory, rpcUrl: `http://127.0.0.1:${rpcNumber}`, cookieFile, close, healthy: () => ready && !exited, pid: child.pid };

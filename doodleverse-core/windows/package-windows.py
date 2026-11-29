@@ -119,6 +119,7 @@ def main():
     for name in ['launcher.mjs', 'Start-Doodleverse.cmd', 'Stop-Doodleverse.cmd', 'README.md']:
         files[name] = (HERE / name).read_bytes()
     files['app/core-process.mjs'] = (ROOT / 'doodletick/core-process.mjs').read_bytes()
+    files['app/core-network-directory.mjs'] = (ROOT / 'doodletick/core-network-directory.mjs').read_bytes()
     files['app/core-source/chain-manifest.json'] = (ROOT / 'doodleverse-core/chain-manifest.json').read_bytes()
     files['source/doodletick-source.zip'] = release_helper.make_zip(source)
     files['LICENSE'] = source['LICENSE']

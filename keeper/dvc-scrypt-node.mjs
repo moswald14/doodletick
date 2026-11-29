@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import { readFile, stat } from 'node:fs/promises';
 import { randomBytes } from 'node:crypto';
-import { SCRYPT_NETWORKS, createScryptWork, solveScryptCandidate } from './dvc-scrypt-protocol.mjs';
+import { SCRYPT_NETWORKS, addressScript, createScryptWork, solveScryptCandidate } from './dvc-scrypt-protocol.mjs';
 
 const failure = (message, status = 503) => Object.assign(new Error(message), { code: 'DVC_SCRYPT', status });
-const methods = new Set(['getblockchaininfo', 'getnetworkinfo', 'getblockhash', 'getblocktemplate', 'getbestblockhash', 'getblockheader', 'submitblock', 'getblock', 'gettxout', 'getrawtransaction', 'sendrawtransaction']);
+const methods = new Set(['getblockchaininfo', 'getnetworkinfo', 'getblockhash', 'getblocktemplate', 'getmempoolinfo', 'getbestblockhash', 'getblockheader', 'submitblock', 'getblock', 'gettxout', 'getrawtransaction', 'sendrawtransaction']);
 export function createCoreRpc({ url, cookieFile, fetcher = fetch }) {
   const endpoint = new URL(url);
   if (endpoint.protocol !== 'http:' || !['127.0.0.1', '[::1]'].includes(endpoint.hostname) || endpoint.username || endpoint.password || endpoint.pathname !== '/' || endpoint.search || endpoint.hash) throw failure('Core RPC must use an explicit loopback HTTP address.');
@@ -60,16 +60,40 @@ export function createScryptBridge({ rpc, network = 'regtest', now = Date.now, m
     async status() {
       if (!rpc) return { connected: false, network, experimental: true, mainnetEnabled: false, message: 'No Core node connected. Enable the bundled node in app options or start the Windows miner.' };
       const { chain, info } = await identity();
-      return { connected: true, network, experimental: true, mainnetEnabled: network === 'main', genesis: SCRYPT_NETWORKS[network].genesis, height: chain.blocks, peers: info.connections, algorithm: 'Scrypt 1024/1/1', maturity: 30 };
+      return { connected: true, network, experimental: true, mainnetEnabled: network === 'main', genesis: SCRYPT_NETWORKS[network].genesis, height: chain.blocks, peers: info.connections, syncing: chain.initialblockdownload === true, algorithm: 'Scrypt 1024/1/1', maturity: 30 };
+    },
+    async mempool() {
+      await identity();
+      const pool = await rpc('getmempoolinfo');
+      if (pool?.loaded === false) throw failure('Doodleverse Core is still loading pending transactions.');
+      if (!Number.isSafeInteger(pool?.size) || pool.size < 0 || !Number.isSafeInteger(pool.bytes) || pool.bytes < 0) {
+        throw failure('The node returned invalid mempool information.');
+      }
+      return { network, transactionCount: pool.size, virtualBytes: pool.bytes };
+    },
+    checkAddress(address) {
+      addressScript(address, network);
+      return { network };
     },
     async job(address) {
+      addressScript(address, network);
       prune(); if (jobs.size >= maxJobs) throw failure('Mining job limit reached; wait for an old job to expire.', 429);
       await identity();
-      const template = await rpc('getblocktemplate', [{ rules: ['segwit'] }]);
+      let template;
+      try {
+        template = await rpc('getblocktemplate', [{ rules: ['segwit'] }]);
+      } catch (error) {
+        if (error.rpcCode === -10) throw failure('The node is syncing and cannot issue mining work until it has a recent block.');
+        if (error.rpcCode === -9) throw failure('Connect to a Doodleverse peer before mining.');
+        throw error;
+      }
       const work = createScryptWork(template, address, network), id = randomBytes(24).toString('hex'), expires = now() + 120000;
       prune(); if (jobs.size >= maxJobs) throw failure('Mining job limit reached; retry shortly.', 429);
       jobs.set(id, { work, expires });
-      return { id, expires, network, header: work.header.toString('hex'), target: work.target, height: work.height, address, rewardAtoms: work.reward, algorithm: 'scrypt-1024-1-1' };
+      return {
+        id, expires, network, header: work.header.toString('hex'), target: work.target, height: work.height, address,
+        rewardAtoms: work.reward, transactionCount: work.transactionCount, feesAtoms: work.feesAtoms, algorithm: 'scrypt-1024-1-1',
+      };
     },
     async submit(id, nonce) {
       prune();
@@ -83,7 +107,10 @@ export function createScryptBridge({ rpc, network = 'regtest', now = Date.now, m
       if (result !== null) throw failure('The node rejected this block. Request fresh work.', 409);
       const header = await rpc('getblockheader', [candidate.hash]);
       if (!Number.isSafeInteger(header?.confirmations) || header.confirmations < 1 || header?.height !== work.height || header?.hash !== candidate.hash) throw failure('This block is not on the active chain. Request fresh work.', 409);
-      return { accepted: true, hash: candidate.hash, height: work.height, address: work.address, rewardAtoms: work.reward, maturity: 30, network };
+      return {
+        accepted: true, hash: candidate.hash, height: work.height, address: work.address, rewardAtoms: work.reward,
+        transactionCount: work.transactionCount, feesAtoms: work.feesAtoms, maturity: 30, network,
+      };
     },
   };
 }

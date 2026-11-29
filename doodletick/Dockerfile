@@ -5,7 +5,7 @@ FROM keeper-${BUILD_ARCH}
 ARG BUILD_ARCH
 WORKDIR /opt/doodletick
 COPY keeper/ ./keeper/
-COPY gateway.mjs dating-relay.mjs main.mjs migration.mjs mozcorp-options.mjs core-options.mjs core-process.mjs jazz-options.mjs ./
+COPY gateway.mjs dating-relay.mjs main.mjs migration.mjs mozcorp-options.mjs core-options.mjs core-process.mjs core-network-directory.mjs jazz-options.mjs ./
 COPY core-source/chain-manifest.json ./core-source/chain-manifest.json
 COPY public/ ./public/
 LABEL io.hass.name="Doodle Tick Keeper" io.hass.description="Private Doodleverse Keeper" \

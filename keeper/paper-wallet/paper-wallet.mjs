@@ -8,6 +8,8 @@ const make = el('make');
 const print = el('print');
 const clear = el('clear');
 const addressBox = el('address');
+const copyAddressButton = el('copy-address');
+const copyStatus = el('copy-status');
 const receiveQr = el('address-qr');
 const privateBox = el('private-key');
 const privateQr = el('private-qr');
@@ -50,6 +52,7 @@ function drawQr(container, text, title) {
 
 function updateControls() {
   make.disabled = !localFile || !!wallet;
+  copyAddressButton.disabled = !wallet;
   print.disabled = !wallet || saving;
   clear.disabled = !wallet || saving;
   el('save').disabled = !wallet || saving;
@@ -80,12 +83,35 @@ function clearWallet() {
   clearPrintedSecret();
   receiveQr.replaceChildren();
   addressBox.textContent = 'Your address will appear here.';
+  copyStatus.textContent = '';
   backupStatus.textContent = '';
   backup.open = false;
   backupForm.reset();
   recoveryForm.reset();
   updateControls();
 }
+
+copyAddressButton.addEventListener('click', async () => {
+  const selected = wallet;
+  if (!selected) return;
+  try {
+    await navigator.clipboard.writeText(selected.address);
+    if (wallet === selected) copyStatus.textContent = 'Address copied. Paste it into the Mushroom Miner.';
+  } catch {
+    if (wallet !== selected) return;
+    const selection = window.getSelection();
+    if (!selection) {
+      copyStatus.textContent = 'Select the receiving address and use Copy.';
+      return;
+    }
+    addressBox.focus();
+    const range = document.createRange();
+    range.selectNodeContents(addressBox);
+    selection.removeAllRanges();
+    selection.addRange(range);
+    copyStatus.textContent = 'Address selected. Use Copy, then paste it into the Mushroom Miner.';
+  }
+});
 
 make.addEventListener('click', () => {
   if (!localFile || wallet) return;

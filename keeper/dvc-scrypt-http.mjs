@@ -6,7 +6,7 @@ export function createScryptHttpHandler({ bridge, now = Date.now }) {
   return async (req, res, url) => {
     if (!url.pathname.startsWith('/scrypt/')) return false;
     const send = (status, value) => { res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(value)); return true; };
-    const paths = { '/scrypt/status': 'GET', '/scrypt/job': 'POST', '/scrypt/submit': 'POST' };
+    const paths = { '/scrypt/status': 'GET', '/scrypt/mempool': 'GET', '/scrypt/check-address': 'POST', '/scrypt/job': 'POST', '/scrypt/submit': 'POST' };
     if (!Object.hasOwn(paths, url.pathname)) return send(404, { error: 'Not found.' });
     if (req.method !== paths[url.pathname] || url.search) return send(400, { error: 'Invalid mining request.' });
     // Host/origin checks and HA ingress authentication remain in the embedding server.
@@ -15,7 +15,8 @@ export function createScryptHttpHandler({ bridge, now = Date.now }) {
     if (++requests > 90 || active >= 2) return send(429, { error: 'Too many mining requests; wait briefly.' });
     active++;
     try {
-      if (req.method === 'GET') return send(200, await bridge.status());
+      if (url.pathname === '/scrypt/status') return send(200, await bridge.status());
+      if (url.pathname === '/scrypt/mempool') return send(200, await bridge.mempool());
       if (req.headers['content-type']?.split(';')[0].trim() !== 'application/json' || req.headers['content-encoding']) return send(415, { error: 'JSON required.' });
       const body = await new Promise((resolve, reject) => {
         const chunks = []; let size = 0;
@@ -28,8 +29,9 @@ export function createScryptHttpHandler({ bridge, now = Date.now }) {
       });
       let value;
       try { value = parseStrictJSON(body, { maxBytes: 2048 }); } catch { return send(400, { error: 'Invalid JSON.' }); }
-      const expected = url.pathname === '/scrypt/job' ? 'address' : 'id,nonce';
+      const expected = url.pathname === '/scrypt/submit' ? 'id,nonce' : 'address';
       if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).sort().join(',') !== expected) return send(400, { error: 'Invalid mining fields.' });
+      if (url.pathname === '/scrypt/check-address') return send(200, bridge.checkAddress(value.address));
       return send(200, url.pathname === '/scrypt/job' ? await bridge.job(value.address) : await bridge.submit(value.id, value.nonce));
     } catch (error) {
       const known = error.code === 'DVC_SCRYPT' || error.code === 'DVC_SCRYPT_INVALID';

@@ -84,6 +84,14 @@ export function createScryptWork(template, address, network, extraNonce = random
   if (!Array.isArray(template.transactions) || template.transactions.length > 10000) fail('Template has too many transactions.');
   const transactions = template.transactions.map(tx => bytes(tx.data));
   if (transactions.reduce((sum, tx) => sum + tx.length, 0) > 950000) fail('Template exceeds the mining adapter block limit.');
+  let feesAtoms = 0;
+  for (const { fee } of template.transactions) {
+    if (fee === undefined) {
+      feesAtoms = null;
+      break;
+    }
+    feesAtoms = integer(feesAtoms + integer(fee, template.dvcminerreward), template.dvcminerreward);
+  }
   const coinbase = Buffer.concat([u32(1), Buffer.from([1]), Buffer.alloc(32), Buffer.from('ffffffff', 'hex'), compactSize(sig.length), sig, Buffer.from('ffffffff', 'hex'), compactSize(outputs.length), ...outputs.flatMap(([value, output]) => [u64(value), compactSize(output.length), output]), u32(0)]);
   let hashes = [sha256d(coinbase), ...template.transactions.map((tx, i) => {
     const claimed = bytes(tx.txid, 32).reverse(), actual = sha256d(transactions[i]);
@@ -97,7 +105,10 @@ export function createScryptWork(template, address, network, extraNonce = random
   }
   const header = Buffer.concat([u32(template.version), bytes(template.previousblockhash, 32).reverse(), hashes[0], u32(template.curtime), u32(parseInt(template.bits, 16)), u32(0)]);
   const body = Buffer.concat([compactSize(transactions.length + 1), coinbase, ...transactions]);
-  return { header, body, target, height: template.height, previous: template.previousblockhash, address, reward: template.dvcminerreward };
+  return {
+    header, body, target, height: template.height, previous: template.previousblockhash, address,
+    reward: template.dvcminerreward, transactionCount: transactions.length, feesAtoms,
+  };
 }
 export function solveScryptCandidate(work, nonce) {
   integer(nonce, 0xffffffff);

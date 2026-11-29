@@ -38,6 +38,7 @@ function fixture(overrides = {}) {
     if (method === 'getnetworkinfo') return { subversion: '/DoodleverseCore:1.1.0/', connections: 1 };
     if (method === 'getblockchaininfo') return { chain: 'regtest', blocks: 1 };
     if (method === 'getblocktemplate') return state.template ?? base();
+    if (method === 'getmempoolinfo') return state.mempool ?? { size: 0, bytes: 0 };
     if (method === 'getbestblockhash') return state.tip;
     if (method === 'submitblock') { state.submitted.push(params[0]); state.block = hash(Buffer.from(params[0].slice(0, 160), 'hex')).reverse().toString('hex'); return state.reject ?? null; }
     if (method === 'getblockheader') return state.header ?? { hash: state.block, height: 2, confirmations: 1 };
@@ -110,12 +111,44 @@ test('template rules, reward sums, target encodings and transaction commitments 
   assert.equal(compactSize(253).toString('hex'), 'fdfd00'); assert.equal(compactSize(65536).toString('hex'), 'fe00000100');
 });
 
+test('fee metadata follows the selected template transactions and leaves the payout intact', () => {
+  const data = '01000000000000000000';
+  const txid = hash(Buffer.from(data, 'hex')).reverse().toString('hex');
+  const template = { ...base(), coinbasevalue: 5000020000, dvcminerreward: 5000020000 };
+  const work = fee => createScryptWork({ ...template, transactions: [{ data, txid, fee }] }, address, 'regtest', Buffer.alloc(12));
+  const known = work(20000);
+  assert.equal(known.transactionCount, 1);
+  assert.equal(known.feesAtoms, 20000);
+  assert.equal(known.reward, template.dvcminerreward);
+  assert.equal(work(undefined).feesAtoms, null);
+  assert.deepEqual(work(undefined).body, known.body);
+  assert.equal(createScryptWork(base(), address, 'regtest').feesAtoms, 0);
+  assert.throws(() => work(-1), /Invalid integer/);
+  assert.throws(() => work(template.dvcminerreward + 1), /Invalid integer/);
+});
+
+test('mempool data comes from the pinned node even when mining has not started', async () => {
+  const { rpc, state } = fixture();
+  const bridge = createScryptBridge({ rpc });
+  assert.deepEqual(await bridge.mempool(), { network: 'regtest', transactionCount: 0, virtualBytes: 0 });
+  state.mempool = { size: 2, bytes: 480, usage: 9936 };
+  assert.deepEqual(await bridge.mempool(), { network: 'regtest', transactionCount: 2, virtualBytes: 480 });
+  state.mempool.loaded = false;
+  await assert.rejects(bridge.mempool(), /loading pending/);
+  state.mempool = { size: -1, bytes: 480 };
+  await assert.rejects(bridge.mempool(), /invalid mempool/);
+  state.genesis = '00'.repeat(32);
+  await assert.rejects(bridge.mempool(), /pinned/);
+});
+
 test('accepted submissions are independently verified, committed by Core and usable only once', async () => {
   const { rpc, state } = fixture(), bridge = createScryptBridge({ rpc });
   assert.equal((await bridge.status()).height, 1);
   const job = await bridge.job(address), nonce = nonceFor(Buffer.from(job.header, 'hex'), job.target);
   const accepted = await bridge.submit(job.id, nonce);
   assert.equal(accepted.accepted, true); assert.equal(accepted.hash, state.block); assert.equal(state.submitted.length, 1);
+  assert.equal(job.transactionCount, 0); assert.equal(accepted.transactionCount, 0);
+  assert.equal(job.feesAtoms, 0); assert.equal(accepted.feesAtoms, 0);
   await assert.rejects(bridge.submit(job.id, nonce), /expired|already/);
 });
 
@@ -140,6 +173,29 @@ test('job capacity and expiration are bounded and mainnet requires a matching no
   await assert.rejects(scryptBridgeFromEnvironment({ DVC_CORE_RPC_URL: 'http://evil.example' }).status(), /settings/);
 });
 
+test('address checks run without Core and mining distinguishes invalid addresses from a syncing node', async () => {
+  const mainAddress = encodeAddress(SCRYPT_NETWORKS.main.p2pkh);
+  assert.deepEqual(createScryptBridge({ network: 'main' }).checkAddress(mainAddress), { network: 'main' });
+  assert.throws(() => createScryptBridge().checkAddress(mainAddress), /different network/);
+
+  const { rpc } = fixture();
+  let templateRequests = 0;
+  const bridge = createScryptBridge({ network: 'main', rpc: async (method, params) => {
+    if (method === 'getblockchaininfo') return { chain: 'main', blocks: 8, initialblockdownload: true };
+    if (method === 'getblockhash') return SCRYPT_NETWORKS.main.genesis;
+    if (method === 'getblocktemplate') {
+      templateRequests++;
+      throw Object.assign(new Error('Core detail'), { rpcCode: -10 });
+    }
+    return rpc(method, params);
+  } });
+  assert.equal((await bridge.status()).syncing, true);
+  await assert.rejects(bridge.job(address), /different network/);
+  assert.equal(templateRequests, 0);
+  await assert.rejects(bridge.job(mainAddress), error => error.status === 503 && /syncing.*recent block/.test(error.message));
+  assert.equal(templateRequests, 1);
+});
+
 test('RPC authenticates only to explicit loopback and exposes no wallet or arbitrary methods', async t => {
   const temp = await mkdtemp(path.join(os.tmpdir(), 'dvc-rpc-test-')); t.after(() => rm(temp, { recursive: true, force: true }));
   const cookieFile = path.join(temp, '.cookie'); await writeFile(cookieFile, '__cookie__:' + 'a'.repeat(64));
@@ -154,18 +210,28 @@ test('RPC authenticates only to explicit loopback and exposes no wallet or arbit
   await writeFile(cookieFile, 'bad'); await assert.rejects(rpc('getblockchaininfo'), /unavailable/);
 });
 
-test('HTTP job surface requires request protection and exact bounded fields', async t => {
-  const { rpc } = fixture(); const handler = createScryptHttpHandler({ bridge: createScryptBridge({ rpc }) });
+test('HTTP serves read-only mempool data and protects mining requests', async t => {
+  const { rpc } = fixture({ mempool: { size: 2, bytes: 480, usage: 9936 } });
+  const handler = createScryptHttpHandler({ bridge: createScryptBridge({ rpc }) });
   const server = http.createServer(async (req, res) => { if (!await handler(req, res, new URL(req.url, 'http://localhost'))) { res.writeHead(404); res.end(); } });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve)); t.after(() => new Promise(resolve => server.close(resolve)));
   const url = 'http://127.0.0.1:' + server.address().port;
   assert.equal((await fetch(url + '/scrypt/status')).status, 200);
-  const post = (body, extra = {}) => fetch(url + '/scrypt/job', { method: 'POST', headers: { 'Content-Type': 'application/json', ...extra }, body });
+  const pool = await fetch(url + '/scrypt/mempool');
+  assert.equal(pool.status, 200);
+  assert.equal(pool.headers.get('cache-control'), 'no-store');
+  assert.deepEqual(await pool.json(), { network: 'regtest', transactionCount: 2, virtualBytes: 480 });
+  assert.equal((await fetch(url + '/scrypt/mempool', { method: 'POST' })).status, 400);
+  const post = (body, extra = {}, endpoint = 'job') => fetch(url + '/scrypt/' + endpoint, { method: 'POST', headers: { 'Content-Type': 'application/json', ...extra }, body });
   assert.equal((await post(JSON.stringify({ address }))).status, 403);
   assert.equal((await post('{"address":"x","address":"y"}', { 'X-Keeper-Request': '1' })).status, 400);
   assert.equal((await post(JSON.stringify({ address, rpc: 'dumpwallet' }), { 'X-Keeper-Request': '1' })).status, 400);
   const response = await post(JSON.stringify({ address }), { 'X-Keeper-Request': '1' }); assert.equal(response.status, 200);
   const job = await response.json(); assert.equal(job.header.length, 160); assert.equal(job.address, address); assert.equal(job.network, 'regtest');
+  assert.equal((await post(JSON.stringify({ address }), {}, 'check-address')).status, 403);
+  const checked = await post(JSON.stringify({ address }), { 'X-Keeper-Request': '1' }, 'check-address');
+  assert.equal(checked.status, 200);
+  assert.deepEqual(await checked.json(), { network: 'regtest' });
 });
 
 test('Core errors preserve numeric retry codes without disclosing raw RPC messages', async t => {

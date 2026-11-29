@@ -5,6 +5,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
+import { b64, deriveKey, encryptVault, newIdentity, random } from '../public/core.mjs';
+import { encryptWallet, privateKeyIdentity, WALLET_NETWORKS } from '../public/scrypt-wallet-core.mjs';
 
 const html = readFileSync(new URL('../public/scrypt.html', import.meta.url), 'utf8');
 const source = readFileSync(new URL('../public/scrypt-ui.mjs', import.meta.url), 'utf8');
@@ -15,26 +17,43 @@ assert.equal(source.split(minerImport).length, 2, 'The fixture replaces exactly 
 const controllerSource = source.replace(minerImport, '');
 assert.doesNotMatch(controllerSource, /^\s*(?:import|export)\s/m, 'New module dependencies need an explicit fixture binding.');
 const ADDRESS = 'nFXpqKGstGktjrogxmR28tu6ccJCfGSTEk';
+const VAULT = 'doodletick-vault-v1', NATIVE_WALLET = 'doodleverse.native-wallet.v1.';
+const preference = (network, salt) => `doodleverse.miner.reward.v1.${network}.${salt}`;
+const walletSeed = Uint8Array.of(...Array(31).fill(0), 2);
+const OTHER_ADDRESS = privateKeyIdentity(walletSeed, 'regtest').address;
+const MAIN_ADDRESS = privateKeyIdentity(walletSeed, 'main').address;
+const PASSWORD = 'disposable-fixture-password';
 const deferred = () => { let resolve, reject; const promise = new Promise((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; };
 const flush = () => new Promise(resolve => setImmediate(resolve));
 const json = (value, status = 200) => new Response(JSON.stringify(value), { status, headers: { 'Content-Type': 'application/json' } });
 const found = (nonce = 7, attempts = 64) => ({ status: 'found', nonce, attempts, elapsedMs: 100, hash: '42'.repeat(32), header: new Uint8Array(80), backend: 'webgpu', algorithm: 'scrypt' });
 const exhausted = attempts => ({ status: 'exhausted', nonce: null, attempts, elapsedMs: 60000, hash: null, header: null });
 
+async function disposableVault(username) {
+  const salt = b64(random(16)), key = await deriveKey(PASSWORD, salt);
+  const vault = { version: 1, identity: await newIdentity(username), entries: [], createdAt: new Date().toISOString(),
+    draft: { title: '', body: '', kind: 'Idea', revisionOf: null } };
+  return { salt, backup: JSON.stringify(await encryptVault(vault, key, salt)),
+    edit: async () => JSON.stringify(await encryptVault({ ...vault, draft: { ...vault.draft, title: 'Test edit' } }, key, salt)) };
+}
+
 class Element extends EventTarget {
   constructor(tag = 'div', attributes = '') {
     super(); this.tagName = tag.toUpperCase(); this.value = ''; this.textContent = ''; this.scrollTop = this.scrollHeight = 0;
     this.disabled = /(?:^|\s)disabled(?:\s|$)/.test(attributes); this.checked = /(?:^|\s)checked(?:\s|$)/.test(attributes);
+    this.attributes = new Map();
     const classes = new Set(); this.classList = { toggle(name, force) { const enabled = force ?? !classes.has(name); enabled ? classes.add(name) : classes.delete(name); return enabled; }, contains: name => classes.has(name) };
   }
   fire(name) { const event = new Event(name, { cancelable: true }); this.dispatchEvent(event); return event; }
+  setAttribute(name, value) { this.attributes.set(name, value); }
   click() { if (this.disabled) return false; this.fire('click'); return true; }
 }
 
-function fixture({ connected = true, serverHook } = {}) {
+function fixture({ connected = true, serverHook, candidate = { transactionCount: 0, feesAtoms: 0 }, storage = new Map(), hash = '' } = {}) {
   const elements = new Map(), calls = [], miners = [], jobs = [], timers = new Map();
   let clock = 0, timerId = 0, hook = serverHook;
-  let nodeStatus = { connected, network: 'regtest', height: 1, peers: 0, message: 'No Core node configured.' };
+  let nodeStatus = { connected, network: 'regtest', genesis: WALLET_NETWORKS.regtest.genesis, height: 1, peers: 0, message: 'No Core node configured.' };
+  let mempool = { transactionCount: 0, virtualBytes: 0 };
   for (const match of html.matchAll(/<([a-z][a-z0-9-]*)\b([^>]*\bid="([^"]+)"[^>]*)>/g)) {
     assert.equal(elements.has(match[3]), false, 'Shipped element IDs must be unique.');
     const element = new Element(match[1], match[2]), after = html.slice(match.index + match[0].length);
@@ -48,25 +67,29 @@ function fixture({ connected = true, serverHook } = {}) {
   // Wallet discovery is forbidden in this address-only UI fixture.
   Object.defineProperty(win, 'ethereum', { get() { assert.fail('Mining must not access an Ethereum wallet.'); } });
   const fetchImpl = async (url, options = {}) => {
-    assert.match(url, /^\.\/scrypt\/(status|job|submit)$/);
+    assert.match(url, /^\.\/scrypt\/(status|mempool|check-address|job|submit)$/);
     const path = url.slice('./scrypt/'.length), body = options.body ? JSON.parse(options.body) : undefined;
     const call = { url, path, body, options }; calls.push(call);
     if (hook) { const reply = hook(call); if (reply !== undefined) return reply; }
     if (path === 'status') return json(nodeStatus);
+    if (path === 'mempool') return json({ network: nodeStatus.network, ...mempool });
+    if (path === 'check-address') return json({ network: nodeStatus.network });
     if (path === 'job') {
       const sequence = jobs.length + 1;
-      const job = { id: sequence.toString(16).padStart(48, '0'), expires: Date.now() + 120000, network: 'regtest',
+      const job = { id: sequence.toString(16).padStart(48, '0'), expires: Date.now() + 120000, network: nodeStatus.network,
         header: sequence.toString(16).padStart(2, '0').repeat(80), target: '7f' + 'ff'.repeat(31), height: sequence + 1,
-        address: body.address, rewardAtoms: 5000000000, algorithm: 'scrypt-1024-1-1' };
+        address: body.address, rewardAtoms: 5000000000, algorithm: 'scrypt-1024-1-1', ...candidate };
       jobs.push(job); return json(job);
     }
     const job = jobs.find(item => item.id === body.id); assert.ok(job, 'Submission must reference a job from this fixture.');
-    return json({ accepted: true, hash: 'ab'.repeat(32), height: job.height, address: job.address, rewardAtoms: job.rewardAtoms, maturity: 30, network: 'regtest' });
+    return json({ accepted: true, hash: 'ab'.repeat(32), height: job.height, address: job.address, rewardAtoms: job.rewardAtoms, maturity: 30,
+      network: job.network, transactionCount: job.transactionCount, feesAtoms: job.feesAtoms });
   };
   const mineScryptGpu = options => { const pending = deferred(); miners.push({ options, ...pending }); return pending.promise; };
   const context = vm.createContext({ document: doc, window: win, fetch: fetchImpl, mineScryptGpu,
-    Uint8Array, AbortController, AbortSignal, DOMException,
-    setTimeout(callback, ms) { const id = ++timerId; timers.set(id, { callback, due: clock + ms }); return id; },
+    Uint8Array, AbortController, AbortSignal, DOMException, location: { hash },
+    localStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) },
+    setTimeout(callback, ms) { const id = ++timerId; timers.set(id, { callback, ms, due: clock + ms }); return id; },
     clearTimeout(id) { timers.delete(id); },
   });
   vm.runInContext(controllerSource, context, { filename: 'keeper/public/scrypt-ui.mjs' });
@@ -77,7 +100,8 @@ function fixture({ connected = true, serverHook } = {}) {
     assert.fail('Controller did not settle: ' + field('mining-status').textContent + '\n' + field('console').textContent);
   };
   return {
-    calls, miners, jobs, timers, field, doc, win, until, settle,
+    calls, miners, jobs, field, doc, win, until, settle,
+    repeatTimers: () => [...timers.values()].filter(timer => timer.ms === 2500).length,
     click: id => field(id).click(),
     submit() { return field('mining-form').fire('submit'); },
     command(value) { field('command-input').value = value; return field('command-form').fire('submit'); },
@@ -85,10 +109,19 @@ function fixture({ connected = true, serverHook } = {}) {
     hide() { doc.hidden = true; doc.dispatchEvent(new Event('visibilitychange')); },
     show() { doc.hidden = false; doc.dispatchEvent(new Event('visibilitychange')); },
     pagehide() { win.dispatchEvent(new Event('pagehide')); },
+    pageshow() { win.dispatchEvent(new Event('pageshow')); },
     hookServer(fn) { hook = fn; },
-    status(value) { nodeStatus = { ...nodeStatus, ...value }; },
+    status(value) { nodeStatus = { ...nodeStatus, ...value }; nodeStatus.genesis = WALLET_NETWORKS[nodeStatus.network].genesis; },
+    mempool(value) { mempool = value; },
+    setStored(key, value) {
+      if (value === null) storage.delete(key); else storage.set(key, value);
+      win.dispatchEvent(Object.assign(new Event('storage'), { key }));
+    },
     finish(result, index = miners.length - 1) { assert.ok(miners[index], 'There must be an active fake miner.'); miners[index].resolve(result); },
-    async ready() { await until(() => calls.some(call => call.path === 'status') && field('network').textContent !== 'Checking your node…'); field('address').value = ADDRESS; },
+    async ready(fillAddress = true) {
+      await until(() => calls.some(call => call.path === 'status') && field('network').textContent !== 'Checking your node…');
+      if (fillAddress) field('address').value = ADDRESS;
+    },
     async advance(ms) {
       clock += ms;
       for (const [id, timer] of [...timers]) if (timer.due <= clock) { timers.delete(id); timer.callback(); }
@@ -102,11 +135,179 @@ test('loading, checking the node and opting into Keep mining never start mining'
   const f = fixture();
   try {
     await f.ready(); assert.equal(f.field('intensity').value, 'eco'); assert.equal(f.field('algorithm').value, 'scrypt');
-    assert.equal(f.miners.length, 0); assert.deepEqual(f.calls.map(call => call.path), ['status']);
+    assert.equal(f.miners.length, 0); assert.deepEqual(f.calls.map(call => call.path), ['status', 'mempool']);
     f.repeat(true); f.click('refresh'); await f.settle(); await f.advance(10000);
-    assert.equal(f.miners.length, 0); assert.equal(f.calls.some(call => call.path !== 'status'), false);
+    assert.equal(f.miners.length, 0); assert.deepEqual(f.calls.map(call => call.path), ['status', 'mempool', 'status', 'mempool']);
     assert.equal(f.field('mine').disabled, false); assert.equal(f.field('stop').disabled, true);
   } finally { await f.cleanup(); }
+});
+
+test('the mempool polls at a bounded cadence and discards a late read when the tab is hidden', async () => {
+  const f = fixture(), gate = deferred();
+  const reads = () => f.calls.filter(call => call.path === 'mempool');
+  try {
+    await f.ready(); await f.until(() => f.field('mempool-status').textContent === 'No pending transactions.');
+    assert.equal(reads()[0].options.method, 'GET'); assert.equal(reads()[0].body, undefined);
+    assert.equal(reads()[0].options.cache, 'no-store');
+    f.mempool({ transactionCount: 1, virtualBytes: 235 });
+    await f.advance(11999); assert.equal(reads().length, 1);
+    await f.advance(1); assert.equal(reads().length, 2);
+    assert.match(f.field('mempool-status').textContent, /1 pending transaction · 235 virtual bytes/);
+
+    f.hookServer(call => call.path === 'mempool' ? gate.promise : undefined);
+    await f.advance(12000); assert.equal(reads().length, 3);
+    f.hide(); assert.equal(reads()[2].options.signal.aborted, true);
+    gate.resolve(json({ network: 'regtest', transactionCount: 99, virtualBytes: 999 }));
+    await f.advance(60000); assert.equal(reads().length, 3);
+    assert.match(f.field('mempool-status').textContent, /1 pending transaction/);
+
+    f.hookServer(undefined); f.mempool({ transactionCount: 0, virtualBytes: 0 });
+    f.show(); await f.until(() => f.field('mempool-status').textContent === 'No pending transactions.');
+    assert.equal(reads().length, 4);
+    f.pagehide(); await f.advance(12000); assert.equal(reads().length, 4);
+    f.pageshow(); await f.until(() => reads().length === 5);
+  } finally { gate.resolve(json({})); await f.cleanup(); }
+});
+
+test('a failed mempool read leaves mining available and accepted blocks report included fees', async () => {
+  const f = fixture({ candidate: { transactionCount: 2, feesAtoms: 1234567 },
+    serverHook: call => call.path === 'mempool' ? json({ error: 'Pool read failed.' }, 503) : undefined });
+  try {
+    await f.ready(); await f.until(() => f.field('mempool-status').textContent === 'Mempool unavailable.');
+    assert.equal(f.field('mine').disabled, false);
+    f.hookServer(undefined); f.mempool({ transactionCount: 5, virtualBytes: 400 });
+    await f.advance(12000);
+    assert.match(f.field('mempool-status').textContent, /5 pending transactions/);
+    f.submit(); await f.until(() => f.miners.length === 1);
+    assert.match(f.field('mining-status').textContent, /Candidate includes 2 transactions · 0\.01234567 test DVC in fees/);
+    assert.match(f.field('mempool-status').textContent, /5 pending transactions/);
+    f.mempool({ transactionCount: 3, virtualBytes: 200 });
+    f.finish(found()); await f.until(() => f.field('mempool-status').textContent.includes('3 pending transactions'));
+    assert.match(f.field('mining-status').textContent, /Block 2 accepted\. Included 2 transactions · 0\.01234567 test DVC in fees/);
+    assert.match(f.field('console').textContent, /Included 2 transactions · 0\.01234567 test DVC in fees/);
+  } finally { await f.cleanup(); }
+});
+
+test('checking a receiving address is independent of mining and paper keys stay out of requests and logs', async () => {
+  const f = fixture();
+  try {
+    await f.ready();
+    f.status({ network: 'main', syncing: true, height: 8 });
+    f.click('refresh');
+    await f.until(() => f.field('node-readiness').hidden === false);
+    f.field('address').value = MAIN_ADDRESS;
+    f.click('check-address');
+    await f.until(() => f.field('address-status').textContent.includes('verified'));
+    assert.equal(f.field('address-status').textContent, 'Receiving address verified for the Doodleverse main network.');
+    assert.deepEqual(f.calls.at(-1).body, { address: MAIN_ADDRESS });
+    assert.equal(f.calls.at(-1).path, 'check-address');
+    assert.equal(f.miners.length, 0);
+
+    const placeholderKey = 'Q'.repeat(52);
+    const initialCalls = f.calls.length;
+    for (const action of [() => f.click('check-address'), () => f.submit()]) {
+      f.field('address').value = placeholderKey;
+      f.field('address').fire('input');
+      action();
+      assert.equal(f.field('address').value, '');
+      assert.match(f.field('address-status').textContent, /private key.*public receiving address/);
+      assert.equal(f.field('address').attributes.get('aria-invalid'), 'true');
+    }
+    assert.equal(f.calls.length, initialCalls);
+    assert.ok(!f.field('console').textContent.includes(placeholderKey.slice(0, 35)));
+  } finally { await f.cleanup(); }
+});
+
+test('reward preferences follow the local Keeper vault and network, and a refresh preserves pasted edits', async () => {
+  const [first, second] = await Promise.all([disposableVault('first-test'), disposableVault('second-test')]);
+  const firstRegtest = preference('regtest', first.salt), firstMain = preference('main', first.salt);
+  const secondRegtest = preference('regtest', second.salt);
+  const storage = new Map([[VAULT, first.backup], [firstRegtest, ADDRESS], [firstMain, MAIN_ADDRESS], [secondRegtest, ADDRESS]]);
+  const f = fixture({ storage });
+  try {
+    await f.ready(false);
+    assert.equal(f.field('address').value, ADDRESS);
+    assert.match(f.field('reward-profile').textContent, /Saved for this Keeper vault/);
+    assert.match(f.field('network').textContent, /^Doodleverse Core full node · regtest/);
+    assert.equal(f.miners.length, 0);
+
+    f.field('address').value = ` ${OTHER_ADDRESS} `; f.field('address').fire('input');
+    f.setStored(VAULT, await first.edit());
+    f.click('refresh'); await f.settle();
+    assert.equal(f.field('address').value.trim(), OTHER_ADDRESS);
+    assert.match(f.field('reward-profile').textContent, /Unsaved address/);
+    assert.equal(storage.get(firstRegtest), ADDRESS);
+    f.click('save-address');
+    await f.until(() => f.field('address-status').textContent.includes('Reward address saved'));
+    assert.deepEqual(f.calls.find(call => call.path === 'check-address').body, { address: OTHER_ADDRESS });
+    assert.equal(storage.get(firstRegtest), OTHER_ADDRESS);
+    assert.equal(storage.get(firstMain), MAIN_ADDRESS);
+    assert.notEqual(storage.get(VAULT), first.backup);
+
+    f.status({ network: 'main' }); f.click('refresh');
+    await f.until(() => f.field('address').value === MAIN_ADDRESS);
+    f.setStored(VAULT, second.backup);
+    assert.equal(f.field('address').value, '');
+    f.status({ network: 'regtest' }); f.click('refresh');
+    await f.until(() => f.field('address').value === ADDRESS);
+    f.setStored(VAULT, null);
+    assert.equal(f.field('save-address').disabled, true);
+    assert.equal(f.field('address').value, '');
+    assert.match(f.field('reward-profile').textContent, /For this visit/);
+    assert.equal(f.calls.some(call => call.path === 'job'), false);
+  } finally { await f.cleanup(); }
+});
+
+test('the explicit native wallet choice uses only its public address and a vault switch cancels mining', async () => {
+  const [first, second, wallet] = await Promise.all([
+    disposableVault('first-test'), disposableVault('second-test'), encryptWallet(walletSeed, 'regtest', PASSWORD),
+  ]);
+  const walletKey = NATIVE_WALLET + 'regtest', walletRecord = JSON.stringify(wallet);
+  const storage = new Map([[VAULT, first.backup], [walletKey, walletRecord]]);
+  const f = fixture({ storage });
+  try {
+    await f.ready(false);
+    assert.equal(f.field('address').value, '');
+    assert.equal(f.field('use-wallet-address').hidden, false);
+    f.click('use-wallet-address');
+    await f.until(() => f.field('address-status').textContent.includes('verified'));
+    assert.equal(f.field('address').value, wallet.address);
+    assert.deepEqual(f.calls.find(call => call.path === 'check-address').body, { address: wallet.address });
+    assert.equal(storage.get(walletKey), walletRecord);
+    assert.equal(storage.has(preference('regtest', first.salt)), false);
+    assert.equal(f.miners.length, 0);
+
+    f.repeat(true); f.submit(); await f.until(() => f.miners.length === 1);
+    f.setStored(VAULT, second.backup);
+    assert.equal(f.miners[0].options.signal.aborted, true);
+    assert.equal(f.field('address').value, '');
+    f.finish(found()); await f.until(() => f.field('stop').disabled);
+    await f.advance(12000);
+    assert.equal(f.calls.some(call => call.path === 'submit'), false);
+    assert.equal(f.jobs.length, 1);
+    f.status({ network: 'main' }); f.click('refresh'); await f.settle();
+    assert.equal(f.field('use-wallet-address').hidden, true);
+  } finally { await f.cleanup(); }
+});
+
+test('a delayed address check cannot save an earlier pasted value or override a wallet link', async () => {
+  const account = await disposableVault('wallet-link-test');
+  const key = preference('regtest', account.salt), gate = deferred();
+  const storage = new Map([[VAULT, account.backup], [key, ADDRESS]]);
+  const f = fixture({ storage, hash: '#address=' + OTHER_ADDRESS });
+  try {
+    await f.ready(false);
+    assert.equal(f.field('address').value, OTHER_ADDRESS);
+    assert.equal(storage.get(key), ADDRESS);
+    f.hookServer(call => call.path === 'check-address' ? gate.promise : undefined);
+    f.click('save-address'); await f.until(() => f.calls.some(call => call.path === 'check-address'));
+    f.field('address').value = ADDRESS; f.field('address').fire('input');
+    gate.resolve(json({ network: 'regtest' })); await f.until(() => !f.field('save-address').disabled);
+    assert.equal(storage.get(key), ADDRESS);
+    assert.equal(f.field('address').value, ADDRESS);
+    assert.doesNotMatch(f.field('address-status').textContent, /saved/);
+    assert.equal(f.miners.length, 0);
+  } finally { gate.resolve(json({})); await f.cleanup(); }
 });
 
 test('an address-only job leads to an id-and-nonce-only submission with no wallet access', async () => {
@@ -125,7 +326,7 @@ test('an address-only job leads to an id-and-nonce-only submission with no walle
     f.finish(found(27)); await f.until(() => !f.field('mine').disabled);
     const submission = f.calls.find(call => call.path === 'submit');
     assert.deepEqual(submission.body, { id: f.jobs[0].id, nonce: 27 });
-    for (const call of f.calls.filter(call => call.path !== 'status')) {
+    for (const call of f.calls.filter(call => !['status', 'mempool'].includes(call.path))) {
       assert.equal(call.options.method, 'POST'); assert.equal(call.options.headers['Content-Type'], 'application/json');
       assert.equal(call.options.headers['X-Keeper-Request'], '1'); assert.equal(call.options.cache, 'no-store'); assert.ok(call.options.signal instanceof AbortSignal);
     }
@@ -140,7 +341,7 @@ test('Keep mining starts only after MINE NOW and gets a fresh job after an accep
   try {
     await f.ready(); f.repeat(true); await f.advance(10000); assert.equal(f.jobs.length, 0);
     f.submit(); await f.until(() => f.miners.length === 1); f.finish(found());
-    await f.until(() => f.field('accepted').textContent === '1' && f.timers.size === 1);
+    await f.until(() => f.field('accepted').textContent === '1' && f.repeatTimers() === 1);
     assert.equal(f.jobs.length, 1); await f.advance(2500); await f.until(() => f.miners.length === 2);
     assert.equal(f.jobs.length, 2); assert.notEqual(f.jobs[0].id, f.jobs[1].id);
     assert.notDeepEqual(f.miners[0].options.header, f.miners[1].options.header);
@@ -206,9 +407,9 @@ test('Stop during the repeat delay cancels the scheduled round and does not resu
   const f = fixture();
   try {
     await f.ready(); f.repeat(true); f.submit(); await f.until(() => f.miners.length === 1);
-    f.finish(exhausted(64)); await f.until(() => f.timers.size === 1);
+    f.finish(exhausted(64)); await f.until(() => f.repeatTimers() === 1);
     f.click('stop'); await f.until(() => f.field('stop').disabled);
-    assert.equal(f.timers.size, 0); await f.advance(10000);
+    assert.equal(f.repeatTimers(), 0); await f.advance(10000);
     assert.equal(f.jobs.length, 1); assert.equal(f.miners.length, 1); assert.equal(f.calls.some(call => call.path === 'submit'), false);
     f.submit(); await f.until(() => f.miners.length === 2); assert.equal(f.jobs.length, 2, 'Explicit MINE NOW can begin a new round after Stop.');
   } finally { await f.cleanup(); }
@@ -221,7 +422,7 @@ for (const repeat of [false, true]) test(`stale 409 submissions ${repeat ? 'get 
     f.hookServer(call => call.path === 'submit' ? json({ error: 'Another block arrived first. Request fresh work.' }, 409) : undefined);
     f.submit(); await f.until(() => f.miners.length === 1); f.finish(found());
     if (repeat) {
-      await f.until(() => f.timers.size === 1); assert.equal(f.jobs.length, 1); assert.equal(f.field('accepted').textContent, '0');
+      await f.until(() => f.repeatTimers() === 1); assert.equal(f.jobs.length, 1); assert.equal(f.field('accepted').textContent, '0');
       assert.match(f.field('console').textContent, /getting fresh work/);
       await f.advance(2500); await f.until(() => f.miners.length === 2);
       assert.equal(f.jobs.length, 2); assert.notEqual(f.jobs[0].id, f.jobs[1].id);
@@ -230,7 +431,7 @@ for (const repeat of [false, true]) test(`stale 409 submissions ${repeat ? 'get 
       assert.equal(f.calls.filter(call => call.path === 'submit').length, 1);
     } else {
       await f.until(() => !f.field('mine').disabled); await f.advance(10000);
-      assert.equal(f.timers.size, 0); assert.equal(f.jobs.length, 1); assert.equal(f.miners.length, 1);
+      assert.equal(f.repeatTimers(), 0); assert.equal(f.jobs.length, 1); assert.equal(f.miners.length, 1);
       assert.match(f.field('mining-status').textContent, /Mining stopped.*Another block arrived/);
     }
     assert.equal(f.field('accepted').textContent, '0');
@@ -305,7 +506,7 @@ test('help, status, intensity and Keep commands use the visible settings without
     f.command('status'); assert.match(f.field('console').textContent, /Mining: stopped.*balanced.*Keep mining: on/);
     f.command('intensity eco'); f.command('keep off');
     assert.equal(f.field('intensity').value, 'eco'); assert.equal(f.field('keep-mining').checked, false);
-    await f.advance(10000); assert.equal(f.miners.length, 0); assert.deepEqual(f.calls.map(call => call.path), ['status']);
+    await f.advance(10000); assert.equal(f.miners.length, 0); assert.deepEqual(f.calls.map(call => call.path), ['status', 'mempool']);
   } finally { await f.cleanup(); }
 });
 
@@ -318,7 +519,7 @@ test('unknown, multiline, oversized, RPC, address and key commands are cleared w
       'eval(private-marker)', 'fetch(private-marker)', 'help ' + 'x'.repeat(100000)]) {
       f.command(raw); assert.equal(f.field('command-input').value, ''); assert.match(f.field('console').textContent, /ERROR Unknown command/);
     }
-    await f.advance(10000); assert.equal(f.jobs.length, 0); assert.equal(f.miners.length, 0); assert.equal(f.calls.length, 1);
+    await f.advance(10000); assert.equal(f.jobs.length, 0); assert.equal(f.miners.length, 0); assert.deepEqual(f.calls.map(call => call.path), ['status', 'mempool']);
     assert.doesNotMatch(f.field('console').textContent, /private-fixture|private-marker|importprivkey|submitblock|<script>|xxxxxxxx/);
     assert.equal(f.field('console').textContent.includes(ADDRESS), false);
   } finally { await f.cleanup(); }
@@ -343,11 +544,11 @@ test('a pending command node check is bounded to one request and disables the ma
   const gate = deferred(), f = fixture();
   try {
     await f.ready(); f.hookServer(call => call.path === 'status' ? gate.promise : undefined);
-    f.command('check node'); await f.until(() => f.calls.length === 2);
+    f.command('check node'); await f.until(() => f.calls.length === 3);
     assert.equal(f.field('refresh').disabled, true); assert.equal(f.click('refresh'), false);
     f.command('check node'); f.command('check node');
-    assert.equal(f.calls.length, 2); assert.match(f.field('console').textContent, /node check is already running/);
-    f.command('status'); assert.equal(f.calls.length, 2);
+    assert.equal(f.calls.length, 3); assert.match(f.field('console').textContent, /node check is already running/);
+    f.command('status'); assert.equal(f.calls.length, 3);
     gate.resolve(json({ connected: true, network: 'regtest', height: 9, peers: 1 }));
     await f.until(() => !f.field('refresh').disabled); assert.match(f.field('network').textContent, /block 9/); assert.equal(f.miners.length, 0);
   } finally { gate.resolve(json({ connected: false, message: 'Fixture stopped.' })); await f.cleanup(); }
@@ -372,9 +573,9 @@ test('Keep off command cancels a pending repeated round through the same checkbo
   const f = fixture();
   try {
     await f.ready(); f.command('keep on'); assert.equal(f.field('keep-mining').checked, true); assert.equal(f.jobs.length, 0);
-    f.command('mine'); await f.until(() => f.miners.length === 1); f.finish(exhausted(64)); await f.until(() => f.timers.size === 1);
+    f.command('mine'); await f.until(() => f.miners.length === 1); f.finish(exhausted(64)); await f.until(() => f.repeatTimers() === 1);
     f.command('keep off'); assert.equal(f.field('keep-mining').checked, false); await f.until(() => f.field('stop').disabled);
-    assert.equal(f.timers.size, 0); await f.advance(10000); assert.equal(f.jobs.length, 1); assert.equal(f.miners.length, 1);
+    assert.equal(f.repeatTimers(), 0); await f.advance(10000); assert.equal(f.jobs.length, 1); assert.equal(f.miners.length, 1);
     assert.match(f.field('mining-status').textContent, /Keep mining turned off/);
   } finally { await f.cleanup(); }
 });

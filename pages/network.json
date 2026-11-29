@@ -1,0 +1,13 @@
+{
+  "schema": "doodleverse-node-directory-v1",
+  "network": "main",
+  "genesis": "0307d627595365a02cbcfd7c2614be41b1f38989ac550f5499343226f1d2d9bb",
+  "peers": [],
+  "nodes": [],
+  "bootstrap": {
+    "href": "bootstrap.json",
+    "sha256": "be579109c67be9e58937d69cec9956f45f4711c1c8cb521925d970eb3970e1bb",
+    "height": 8,
+    "tip": "789c10b7d04d199039e798eb78321eecc552cddd680decc7a147177a8847091f"
+  }
+}

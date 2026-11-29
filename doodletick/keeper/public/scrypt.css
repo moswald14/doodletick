@@ -22,3 +22,27 @@
   font-weight: 650;
 }
 .paper-wallet-download:hover { background: #4a2d30; }
+.mempool {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 0.35rem 1.25rem;
+  margin: 1.25rem 0;
+  padding: 0.8rem 1rem;
+  background: #161112;
+  border: 1px solid #493034;
+  border-radius: 10px;
+}
+.mempool h3 { margin: 0; font-size: 1rem; }
+.mempool p { margin: 0; color: #dcafa0; font-size: 0.9rem; overflow-wrap: anywhere; }
+.reward-panel { background: #1a1315; border: 1px solid #754845; border-radius: 12px; padding: 1rem; }
+.reward-heading { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.25rem 1rem; margin-bottom: 0.75rem; }
+.reward-heading label { margin: 0; font-size: 1.11rem; }
+.reward-heading p { margin: 0; }
+#address { font-family: ui-monospace, Consolas, monospace; }
+.reward-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.65rem; }
+.reward-actions button { min-height: 44px; padding: 0.55rem 0.8rem; }
+#address-help { margin-bottom: 0; }
+#address-status:empty { margin: 0; }
+#address[aria-invalid="true"] { border-color: #ff987f; }

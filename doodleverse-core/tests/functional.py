@@ -17,6 +17,7 @@ GENESIS = 'e410039c6dc7111cf8b680962a2fc7fdafec5878f96dce4e79043d754417a44e'
 MAIN_GENESIS = '0307d627595365a02cbcfd7c2614be41b1f38989ac550f5499343226f1d2d9bb'
 FOUNDER_SCRIPT = '76a914751e76e8199196d454941c45d1b3a323f1433bd688ac'
 COIN = 100000000
+REGTEST_SUBSIDY = 50 * COIN
 
 
 def hidden_process_options():
@@ -182,6 +183,18 @@ def probe_mainnet(daemon, directory):
         node.stop()
 
 
+def mine_through_keeper(node, address, transaction_count=0, fees_atoms=0):
+    assert node.network == 'regtest'
+    bridge_check = Path(__file__).with_name('bridge-functional.mjs')
+    result = subprocess.run(['node', str(bridge_check), str(node.rpc_port), str(node.cookie_path),
+                             address, str(transaction_count), str(fees_atoms)], capture_output=True,
+                            text=True, timeout=60, **hidden_process_options())
+    assert result.returncode == 0, result.stderr
+    receipt = json.loads(result.stdout)
+    print(json.dumps(receipt))
+    return receipt
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--daemon', required=True)
@@ -207,7 +220,7 @@ def main():
             receiver = second.rpc('getnewaddress', 'test-receiver')
             script = first.rpc('validateaddress', address)['scriptPubKey']
             template = first.rpc('getblocktemplate', {'rules': ['segwit']})
-            assert template['height'] == 1 and template['dvcminerreward'] == 50 * COIN
+            assert template['height'] == 1 and template['dvcminerreward'] == REGTEST_SUBSIDY
             assert template['dvcfoundation'] == {'required': True, 'value': 1000000 * COIN, 'scriptPubKey': FOUNDER_SCRIPT}
             assert template['coinbasevalue'] == 1000050 * COIN
             for options in [{'extra': 1}, {'wrong_founder': True}]:
@@ -219,26 +232,41 @@ def main():
             wait_for(lambda: second.rpc('getbestblockhash') == block_hash)
             block_details = first.rpc('getblock', block_hash)
             coinbase = first.rpc('getrawtransaction', block_details['tx'][0], True)
-            assert sorted(round(out['value'] * COIN) for out in coinbase['vout']) == [50 * COIN, 1000000 * COIN]
+            assert sorted(round(out['value'] * COIN) for out in coinbase['vout']) == [REGTEST_SUBSIDY, 1000000 * COIN]
             assert any(out['scriptPubKey']['hex'] == FOUNDER_SCRIPT for out in coinbase['vout'])
             # The standard Core CLI also works; cookie auth stays in the disposable directory.
             result = subprocess.run([cli, '-regtest', '-datadir=' + str(first.directory), '-rpcport=' + str(first.rpc_port), 'getblockcount'], capture_output=True, text=True, check=True, **hidden_process_options())
             assert int(result.stdout) == 1
             assert first.rpc('getbalance') == 0, 'Immature coinbase is spendable'
-            bridge_check = Path(__file__).with_name('bridge-functional.mjs')
-            bridge_result = subprocess.run(['node', str(bridge_check), str(first.rpc_port), str(first.directory / 'regtest' / '.cookie'), address], capture_output=True, text=True, check=True, **hidden_process_options())
-            bridge_receipt = json.loads(bridge_result.stdout)
+            bridge_receipt = mine_through_keeper(first, address)
             assert bridge_receipt['accepted'] is True and bridge_receipt['network'] == 'regtest'
             assert bridge_receipt['height'] == 2 and bridge_receipt['address'] == address
-            print(json.dumps(bridge_receipt))
             first.rpc('generatetoaddress', 31, address)
             wait_for(lambda: second.rpc('getblockcount') == first.rpc('getblockcount'))
             assert first.rpc('getbalance') >= 50
             first.rpc('settxfee', 0.01)
             payment = first.rpc('sendtoaddress', receiver, 7)
-            first.rpc('generatetoaddress', 1, address)
+            pending = first.rpc('gettransaction', payment)
+            assert pending['confirmations'] == 0
+            fees_atoms = round(-pending['fee'] * COIN)
+            assert fees_atoms > 0
+            assert first.rpc('getrawmempool') == [payment]
+            wait_for(lambda: second.rpc('getrawmempool') == [payment])
+
+            height = first.rpc('getblockcount')
+            mined = mine_through_keeper(first, address, transaction_count=1, fees_atoms=fees_atoms)
+            assert mined['height'] == height + 1
+            block_details = first.rpc('getblock', mined['hash'])
+            assert block_details['tx'][1:] == [payment]
+            coinbase = first.rpc('getrawtransaction', block_details['tx'][0], True)
+            payout, = coinbase['vout']
+            assert payout['scriptPubKey']['hex'] == script
+            assert round(payout['value'] * COIN) == REGTEST_SUBSIDY + fees_atoms
+
+            wait_for(lambda: second.rpc('getbestblockhash') == mined['hash'])
             wait_for(lambda: second.rpc('gettransaction', payment)['confirmations'] >= 1)
             assert second.rpc('getbalance') == 7
+            assert first.rpc('getrawmempool') == second.rpc('getrawmempool') == []
             # Isolated histories converge to the branch with more verified work.
             first.rpc('disconnectnode', '127.0.0.1:' + str(second.p2p_port))
             wait_for(lambda: first.rpc('getconnectioncount') == 0)
@@ -256,7 +284,8 @@ def main():
                               'checks': ['main identity without wallet or coins', 'main mining requires peers',
                                          'isolated genesis', 'two peers', 'Scrypt proof', 'founder output',
                                          'overpayment rejection', 'founder redirection rejection', 'maturity', 'CLI',
-                                         'Keeper mining bridge', 'transfer', 'reorganization', 'restart persistence']}))
+                                         'Keeper mining bridge', 'mempool propagation', 'mined transfer and exact fee payout',
+                                         'mempool removal on both peers', 'reorganization', 'restart persistence']}))
         finally:
             first.stop()
             second.stop()
