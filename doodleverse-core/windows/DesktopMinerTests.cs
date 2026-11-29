@@ -1,12 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-only
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Diagnostics;
+using System.Drawing;
+using System.Globalization;
 using System.IO;
+using System.Net;
+using System.Net.Sockets;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
 
 namespace DoodleverseMiner
 {
@@ -133,6 +139,194 @@ namespace DoodleverseMiner
             }
         }
 
+        private static void CheckWalletCatalog()
+        {
+            string root = Path.Combine(Path.GetTempPath(), "DVC Wallet Fixture " + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            string path = Path.Combine(root, "wallets.json"), export = Path.Combine(root, "portable.json");
+            string encrypted = Path.Combine(root, "encrypted.json");
+            try
+            {
+                var catalog = new WalletCatalog(path);
+                var regtest = Network.Find("regtest");
+                File.WriteAllText(encrypted, EncryptedBackup(regtest, LocalAddress));
+                PayoutAddress wallet = PayoutAddress.FromFile(encrypted);
+                Require(catalog.Load().Count == 0, "No wallet is selected or saved by default.");
+                Require(catalog.Add("  Café 🍄  ", wallet).Count == 1, "The imported address should be saved.");
+                Require(new WalletCatalog(path).Load()[0].Name == "Café 🍄", "Wallet names should persist locally.");
+                string first = File.ReadAllText(path);
+                Require(!first.Contains("publicKey") && !first.Contains("cipher") && !first.Contains("unread test placeholder"), "Encrypted contents must stay out of the catalog.");
+                Reject(() => catalog.Add("A duplicate name for the same address", wallet));
+                Reject(() => catalog.Add("An invalid\nwallet label", wallet));
+                Require(File.ReadAllText(path) == first, "Invalid additions must leave the catalog intact.");
+
+                var second = PayoutAddress.FromAddress(OtherLocalAddress, regtest);
+                var third = PayoutAddress.FromAddress(TestAddress, Network.Find("test"));
+                Task.WaitAll(Task.Run(() => catalog.Add("Second", second)),
+                    Task.Run(() => new WalletCatalog(path).Add("Shared test", third)));
+                Require(catalog.Load().Count == 3, "Concurrent additions must both be saved.");
+                var remaining = catalog.Remove(second);
+                Require(remaining.Count == 2 && remaining.Exists(item => item.Matches(third)) &&
+                    File.Exists(encrypted), "Removing an address must preserve the other entries and encrypted backup.");
+
+                wallet.Export(export);
+                string json = File.ReadAllText(export);
+                Require(json == PublicBackup(regtest.Id, LocalAddress) + "\n", "Export must have the existing public file format.");
+                PayoutAddress roundtrip = PayoutAddress.FromFile(export);
+                Require(roundtrip.Address == wallet.Address && roundtrip.Network == wallet.Network, "Public address files should round trip.");
+
+                string before = File.ReadAllText(encrypted);
+                try { wallet.Export(encrypted); throw new Exception("An encrypted wallet file was overwritten."); }
+                catch (IOException) { }
+                Require(File.ReadAllText(encrypted) == before, "Export must preserve a file already at that path.");
+                try
+                {
+                    AtomicWalletFile.Write(path, output => { output.WriteByte(0); throw new IOException("fixture"); }, replace: true);
+                    throw new Exception("An unsuccessful write was reported as saved.");
+                }
+                catch (IOException) { }
+                Require(catalog.Load().Count == 2, "An unsuccessful write must preserve the previous catalog.");
+
+                const string damaged = "{\"version\":1,\"wallets\":[null]}";
+                File.WriteAllText(path, damaged);
+                Reject(() => catalog.Add("New", wallet));
+                Require(File.ReadAllText(path) == damaged, "An unreadable catalog must remain intact.");
+            }
+            finally
+            {
+                File.Delete(path);
+                File.Delete(path + ".lock");
+                File.Delete(export);
+                File.Delete(encrypted);
+                Directory.Delete(root);
+            }
+        }
+
+        private static bool ShowsMushroom(Icon icon)
+        {
+            using (var bitmap = icon.ToBitmap())
+            {
+                Color cap = bitmap.GetPixel(bitmap.Width * 7 / 16, bitmap.Height / 2);
+                return cap.A == 255 && cap.R > 220 && cap.G < 180 && cap.R > cap.B;
+            }
+        }
+
+        private static void CheckApplicationIcon()
+        {
+            Assembly assembly = Assembly.GetExecutingAssembly();
+            using (var file = assembly.GetManifestResourceStream("Doodleverse-Miner.ico"))
+            using (var icon = new Icon(file, 16, 16))
+                Require(icon.Width == 16 && icon.Height == 16 && ShowsMushroom(icon), "The embedded form icon must have a small mushroom frame.");
+            using (var icon = Icon.ExtractAssociatedIcon(assembly.Location))
+                Require(icon != null && ShowsMushroom(icon), "Windows must find the mushroom icon in the executable.");
+        }
+
+        private static string WalletTotal(PayoutAddress payout, string matured, string immature)
+        {
+            string amounts = "\"confirmedAtoms\":\"" + matured + "\",\"immatureAtoms\":\"" + immature + "\"";
+            return "{\"network\":\"" + payout.Network.Id + "\",\"genesis\":\"" + payout.Network.Genesis +
+                "\",\"height\":42,\"tip\":\"" + new string('a', 64) + "\",\"addressCount\":1," + amounts +
+                ",\"balances\":[{\"address\":\"" + payout.Address + "\"," + amounts + "}],\"syncing\":false}";
+        }
+
+        private static WalletBalance BalanceFixture(PayoutAddress payout, int status, string response, bool cancel = false)
+        {
+            var listener = new TcpListener(IPAddress.Loopback, 0);
+            listener.Start();
+            try
+            {
+                using (var cancellation = new CancellationTokenSource())
+                using (var requestFinished = new ManualResetEventSlim())
+                {
+                    int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+                    Task server = Task.Run(() => {
+                        using (TcpClient peer = listener.AcceptTcpClient())
+                        using (NetworkStream stream = peer.GetStream())
+                        using (var reader = new StreamReader(stream, Encoding.ASCII))
+                        {
+                            peer.ReceiveTimeout = 5000;
+                            Require(reader.ReadLine() == "POST /scrypt/wallet/total HTTP/1.1", "Expected Keeper's read-only total request.");
+                            var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                            string line;
+                            while (!String.IsNullOrEmpty(line = reader.ReadLine()))
+                            {
+                                int separator = line.IndexOf(':');
+                                headers.Add(line.Substring(0, separator), line.Substring(separator + 1).Trim());
+                            }
+                            Require(headers["X-Keeper-Request"] == "1" && headers["Content-Type"].StartsWith("application/json", StringComparison.Ordinal) &&
+                                !headers.ContainsKey("Authorization") && !headers.ContainsKey("Cookie"), "The lookup must use Keeper's public address request without credentials.");
+                            int length = Int32.Parse(headers["Content-Length"], CultureInfo.InvariantCulture);
+                            var body = new char[length];
+                            Require(reader.ReadBlock(body, 0, length) == length && new string(body) == "{\"addresses\":[\"" + payout.Address + "\"]}",
+                                "The lookup must send only the selected public address.");
+
+                            if (cancel)
+                            {
+                                cancellation.Cancel();
+                                Require(requestFinished.Wait(5000), "A canceled lookup must finish even if Keeper sends no response.");
+                                return;
+                            }
+                            byte[] payload = Encoding.UTF8.GetBytes(response);
+                            string head = "HTTP/1.1 " + status + " Fixture\r\nContent-Type: application/json\r\nContent-Length: " + payload.Length +
+                                "\r\nConnection: close\r\nLocation: " + MinerCommand.KeeperUrl(port) + "/ignored\r\n\r\n";
+                            byte[] wire = new byte[Encoding.ASCII.GetByteCount(head) + payload.Length];
+                            int offset = Encoding.ASCII.GetBytes(head, 0, head.Length, wire, 0);
+                            Buffer.BlockCopy(payload, 0, wire, offset, payload.Length);
+                            stream.Write(wire, 0, wire.Length);
+                        }
+                    });
+                    WalletBalance result = WalletBalance.ReadAsync(payout, port, cancellation.Token).GetAwaiter().GetResult();
+                    requestFinished.Set();
+                    Require(server.Wait(6000) && !listener.Pending(), "The lookup must complete without following redirects.");
+                    return result;
+                }
+            }
+            finally { listener.Stop(); }
+        }
+
+        private static void CheckWalletBalance()
+        {
+            var regtest = Network.Find("regtest");
+            var payout = PayoutAddress.FromAddress(LocalAddress, regtest);
+            string response = WalletTotal(payout, "12345000123", "2");
+            WalletBalance ready = BalanceFixture(payout, 200, response);
+            Require(ready != null && !ready.Syncing && ready.Height == 42 && ready.MaturedAtoms == 12345000123 &&
+                ready.ImmatureAtoms == 2, "The selected wallet should have exact matured and immature totals.");
+            CultureInfo culture = Thread.CurrentThread.CurrentCulture;
+            try
+            {
+                Thread.CurrentThread.CurrentCulture = CultureInfo.InvariantCulture;
+                Require(WalletBalance.FormatDvc(ready.MaturedAtoms + ready.ImmatureAtoms) == "123.45000125" &&
+                    WalletBalance.FormatDvc(1) == "0.00000001", "The display must retain one-atom precision.");
+            }
+            finally { Thread.CurrentThread.CurrentCulture = culture; }
+
+            // This is the indexed P2SH fixture from the Keeper wallet tests.
+            var script = PayoutAddress.FromAddress("rWDMFyYdi23nJeVSQqq66tyQNs814Rcmbz", regtest);
+            WalletBalance empty = BalanceFixture(script, 200, WalletTotal(script, "0", "0"));
+            Require(empty != null && !empty.Syncing && empty.MaturedAtoms == 0 && empty.ImmatureAtoms == 0,
+                "A checked script address can report a real zero balance.");
+            WalletBalance syncing = BalanceFixture(payout, 503, "{\"error\":\"Fixture\",\"syncing\":true,\"height\":8,\"targetHeight\":12}");
+            Require(syncing != null && syncing.Syncing, "Keeper catch-up must be shown separately from a zero balance.");
+            Require(BalanceFixture(payout, 503, "{\"error\":\"Fixture\"}") == null, "Offline Keeper should leave the balance unavailable.");
+            Require(BalanceFixture(payout, 307, response) == null, "Redirect responses must not supply a wallet balance.");
+            Require(BalanceFixture(payout, 200, response, cancel: true) == null, "A canceled lookup must not return amounts.");
+
+            string[] invalid = {
+                response.Replace(LocalAddress, OtherLocalAddress),
+                response.Replace(regtest.Genesis, Network.Find("test").Genesis),
+                response.Replace("\"regtest\"", "\"test\""),
+                response.Replace("\"addressCount\":1", "\"addressCount\":2"),
+                response.Replace("\"confirmedAtoms\":\"12345000123\"", "\"confirmedAtoms\":12345000123"),
+                response.Replace("\"syncing\":false", "\"syncing\":true,\"syncing\":false"),
+                WalletTotal(payout, "2100000000000000", "1"),
+                response + new string(' ', 4096),
+                "{\"syncing\":{"
+            };
+            foreach (string bad in invalid)
+                Require(BalanceFixture(payout, 200, bad) == null, "A malformed or mismatched wallet total was accepted.");
+        }
+
         private static int FakeMiner(string[] args)
         {
             string script = Path.Combine(Directory.GetCurrentDirectory(), "doodleverse-core", "windows", "mine-scrypt-cli.mjs");
@@ -154,6 +348,12 @@ namespace DoodleverseMiner
             if (args.Length > 0 && args[0] == "run") return FakeMiner(args);
             CheckPayouts();
             Console.WriteLine("Passed wallet backup metadata and address checks.");
+            CheckWalletCatalog();
+            Console.WriteLine("Passed wallet catalog persistence, concurrent updates, and mobile address export checks.");
+            CheckApplicationIcon();
+            Console.WriteLine("Passed embedded Windows executable and form icon checks.");
+            CheckWalletBalance();
+            Console.WriteLine("Passed read-only Keeper wallet total, precision, syncing, missing balance and cancellation checks.");
             CheckProcess();
             Console.WriteLine("Passed Windows process argument, streaming output and stop checks.");
             return 0;

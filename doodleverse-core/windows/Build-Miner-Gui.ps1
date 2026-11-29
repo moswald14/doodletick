@@ -13,17 +13,23 @@ if (-not (Test-Path -LiteralPath $compiler -PathType Leaf)) {
 
 $target = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Output)
 if (Test-Path -LiteralPath $target) { throw 'Choose a new output file.' }
+$icon = Join-Path $PSScriptRoot 'Doodleverse-Miner.ico'
 $common = @(
     '/nologo',
     '/warnaserror+',
     '/optimize+',
     '/platform:x64',
     '/codepage:65001',
-    '/reference:System.Drawing.dll,System.Numerics.dll,System.Runtime.Serialization.dll,System.Windows.Forms.dll,System.Xml.dll'
+    '/reference:System.Drawing.dll,System.Net.Http.dll,System.Numerics.dll,System.Runtime.Serialization.dll,System.Windows.Forms.dll,System.Xml.dll',
+    "/win32icon:$icon",
+    "/resource:$icon,Doodleverse-Miner.ico"
 )
 $sources = @(
     (Join-Path $PSScriptRoot 'DesktopMinerInput.cs'),
-    (Join-Path $PSScriptRoot 'DesktopMinerWindow.cs')
+    (Join-Path $PSScriptRoot 'DesktopMinerWindow.cs'),
+    (Join-Path $PSScriptRoot 'DesktopWalletBalance.cs'),
+    (Join-Path $PSScriptRoot 'DesktopWalletCatalog.cs'),
+    (Join-Path $PSScriptRoot 'DesktopWalletWindow.cs')
 )
 
 if ($Test) {

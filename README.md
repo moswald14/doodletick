@@ -1,4 +1,6 @@
-# Doodle Tick · 0.19.6b
+# Doodle Tick · 0.19.8b
+
+**0.19.8b keeps the Doodleverse peer directory current while Keeper runs.** Mainnet nodes check for starter blocks and published peers every five minutes. The Windows miner shows the confirmed total for the selected address, with matured funds and maturing rewards shown separately.
 
 **0.19.6b adds the Windows desktop miner and a Home Assistant mining address.** Open an encrypted DVC wallet backup to recover its public receiving address in the desktop miner. The Windows GUI and terminal miner use the same GPU engine, which now keeps a healthy GPU device open between jobs. In Home Assistant, Mushroom Miner can recall the public address you save under your existing sign-in.
 

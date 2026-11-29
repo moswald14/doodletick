@@ -7,6 +7,7 @@ const BOOTSTRAP_URL = new URL('bootstrap.json', DIRECTORY_URL).href;
 const DIRECTORY_LIMIT = 16 * 1024;
 const BOOTSTRAP_LIMIT = 2 * 1024 * 1024;
 const FETCH_TIMEOUT_MS = 5000;
+export const DIRECTORY_PEER_LIMIT = 8;
 const isHash = value => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
 const sha256 = bytes => createHash('sha256').update(bytes).digest();
 
@@ -43,7 +44,7 @@ function untilAbort(pending, signal) {
 async function readBytes(url, limit, fetcher, signal) {
   signal.throwIfAborted();
   const response = await untilAbort(fetcher(url, {
-    redirect: 'error', credentials: 'omit', headers: { Accept: 'application/json' }, signal,
+    cache: 'no-cache', redirect: 'error', credentials: 'omit', headers: { Accept: 'application/json' }, signal,
   }), signal);
   if (!response.ok || response.redirected || (response.url && response.url !== url) ||
       !response.body || Number(response.headers.get('content-length')) > limit) {
@@ -74,9 +75,9 @@ async function readBytes(url, limit, fetcher, signal) {
 
 const parseJson = bytes => JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
 
-async function readBootstrap(record, genesis, fetcher, signal) {
+async function readBootstrap(record, genesis, localHeight, fetcher, signal) {
   if (record?.href !== 'bootstrap.json' || !isHash(record.sha256) || !isHash(record.tip) ||
-      !Number.isInteger(record.height) || record.height < 1 || record.height > 128) return null;
+      !Number.isInteger(record.height) || record.height < 1 || record.height > 128 || record.height <= localHeight) return null;
   const bytes = await readBytes(BOOTSTRAP_URL, BOOTSTRAP_LIMIT, fetcher, signal);
   if (sha256(bytes).toString('hex') !== record.sha256) return null;
   const value = parseJson(bytes);
@@ -99,17 +100,17 @@ async function readBootstrap(record, genesis, fetcher, signal) {
   return { schema: value.schema, network: 'main', genesis, height: record.height, tip: record.tip, blocks };
 }
 
-export async function loadCoreNetworkDirectory({ genesis, p2pPort, fetcher = fetch, signal } = {}) {
+export async function loadCoreNetworkDirectory({ genesis, p2pPort, localHeight = 0, fetcher = fetch, signal } = {}) {
   if (!isHash(genesis) || !Number.isInteger(p2pPort) || p2pPort < 1024 || p2pPort > 65535) return null;
   const timeout = AbortSignal.timeout(FETCH_TIMEOUT_MS);
   const deadline = signal ? AbortSignal.any([timeout, signal]) : timeout;
   try {
     const directory = parseJson(await readBytes(DIRECTORY_URL, DIRECTORY_LIMIT, fetcher, deadline));
     if (directory?.schema !== 'doodleverse-node-directory-v1' || directory.network !== 'main' ||
-        directory.genesis !== genesis || !Array.isArray(directory.peers) || directory.peers.length > 8 ||
+        directory.genesis !== genesis || !Array.isArray(directory.peers) || directory.peers.length > DIRECTORY_PEER_LIMIT ||
         new Set(directory.peers).size !== directory.peers.length ||
         !directory.peers.every(peer => publicPeer(peer, p2pPort))) return null;
-    const bootstrap = await readBootstrap(directory.bootstrap, genesis, fetcher, deadline).catch(() => null);
+    const bootstrap = await readBootstrap(directory.bootstrap, genesis, localHeight, fetcher, deadline).catch(() => null);
     signal?.throwIfAborted();
     return { peers: directory.peers, bootstrap };
   } catch {

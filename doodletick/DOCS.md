@@ -1,4 +1,4 @@
-# Doodle Tick Keeper 0.19.6b for Home Assistant
+# Doodle Tick Keeper 0.19.8b for Home Assistant
 
 This app keeps a local room directory, signed witness, shared mushroom garden and Doodleverse Core node online. It serves the creator vault, file library, arcade, color clock, native wallet and GPU miner through Home Assistant's authenticated Web UI. Your computer performs GPU mining; the Home Assistant node validates blocks and payments.
 

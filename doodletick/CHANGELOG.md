@@ -1,3 +1,9 @@
+# 0.19.8b — Ongoing node sync and Windows wallet totals
+
+- Refresh the public mainnet directory every five minutes. Core validates downloaded blocks before accepting them.
+- Keep manually configured peers in place and let Core reconnect to published peers.
+- The Windows miner adds an app icon and shows the selected wallet’s confirmed balance and maturing rewards.
+
 # 0.19.6b — Mining address and Windows desktop miner
 
 - Save and recall a public receiving address under the current Home Assistant account and DVC network.

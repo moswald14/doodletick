@@ -4,38 +4,53 @@ using System.Collections.Concurrent;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Drawing;
+using System.Globalization;
 using System.IO;
 using System.Threading.Tasks;
 using System.Windows.Forms;
+using CancellationTokenSource = System.Threading.CancellationTokenSource;
 
 namespace DoodleverseMiner
 {
     internal sealed class MinerWindow : Form
     {
         private const int MaxLogCharacters = 48000;
+        private const int BalanceRefreshMilliseconds = 15000;
         private readonly TextBox address = new TextBox();
         private readonly ComboBox network = new ComboBox();
         private readonly NumericUpDown keeperPort = new NumericUpDown();
         private readonly ComboBox batch = new ComboBox();
         private readonly CheckBox once = new CheckBox { Text = "Stop after one accepted block", AutoSize = true };
         private readonly Button open = new Button { Text = "&Open wallet backup…", AutoSize = true, AccessibleName = "Open wallet backup" };
+        private readonly Button wallets = new Button { Text = "&Wallet Manager…", AutoSize = true };
+        private readonly Button keeperWallet = new Button { Text = "Open &Keeper wallet", AutoSize = true };
+        private readonly Button paperMaker = new Button { Text = "&Paper wallet maker", AutoSize = true };
         private readonly Button start = new Button { Text = "&MINE NOW", AutoSize = true, AccessibleName = "Mine now" };
         private readonly Button stop = new Button { Text = "&Stop", AutoSize = true };
         private readonly Button benchmark = new Button { Text = "Check &GPU", AutoSize = true };
+        private readonly Label walletAmount = new Label { AutoSize = true };
+        private readonly Label walletBalanceDetail = new Label { AutoSize = true, Margin = new Padding(0, 0, 0, 3) };
         private readonly Label status = new Label { AutoSize = true, Padding = new Padding(0, 8, 0, 8) };
         private readonly TextBox log = new TextBox();
         private readonly ConcurrentQueue<string> lines = new ConcurrentQueue<string>();
         private readonly Timer logTimer = new Timer { Interval = 200 };
         private readonly Timer stopTimer = new Timer { Interval = 18000 };
+        private readonly Timer balanceTimer = new Timer();
+        private readonly Icon applicationIcon;
+        private CancellationTokenSource balanceLookup;
+        private PayoutAddress balancePayout;
+        private int balancePort;
         private Process miner;
         private bool importing, stopRequested, closeWhenStopped;
 
         internal MinerWindow()
         {
             Text = "Doodleverse GPU Miner";
+            using (var iconFile = typeof(MinerWindow).Assembly.GetManifestResourceStream("Doodleverse-Miner.ico"))
+                Icon = applicationIcon = new Icon(iconFile);
             StartPosition = FormStartPosition.CenterScreen;
-            Size = new Size(790, 650);
-            MinimumSize = new Size(650, 560);
+            Size = new Size(790, 710);
+            MinimumSize = new Size(650, 620);
             AutoScaleMode = AutoScaleMode.Dpi;
             Font = new Font("Segoe UI", 10F);
             BackColor = Color.FromArgb(246, 241, 248);
@@ -92,6 +107,19 @@ namespace DoodleverseMiner
             options.Controls.Add(ControlGroup("GPU batch", batch));
             var help = new Label { AutoSize = true, Text = "Start Keeper on this PC before mining. The GPU check works offline.",
                 ForeColor = Color.FromArgb(78, 62, 87), Padding = new Padding(2, 0, 0, 1) };
+            var walletTools = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, WrapContents = true };
+            walletTools.Controls.AddRange(new Control[] { wallets, keeperWallet, paperMaker });
+
+            var walletTotal = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, WrapContents = false,
+                Margin = Padding.Empty };
+            walletTotal.Controls.Add(new Label { Text = "Wallet total", AutoSize = true, Font = new Font(Font, FontStyle.Bold),
+                Margin = new Padding(0, 3, 12, 3) });
+            walletTotal.Controls.Add(walletAmount);
+            walletBalanceDetail.ForeColor = Color.FromArgb(78, 62, 87);
+            var walletBalancePanel = new TableLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2,
+                Padding = new Padding(10, 5, 10, 5), BackColor = Color.FromArgb(235, 226, 240) };
+            walletBalancePanel.Controls.Add(walletTotal, 0, 0);
+            walletBalancePanel.Controls.Add(walletBalanceDetail, 0, 1);
 
             start.FlatStyle = FlatStyle.Flat;
             start.BackColor = Color.FromArgb(171, 35, 61);
@@ -115,17 +143,19 @@ namespace DoodleverseMiner
             log.ForeColor = Color.FromArgb(249, 237, 250);
             log.AccessibleName = "Miner output and errors";
 
-            var body = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 7, Padding = new Padding(15) };
+            var body = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 9, Padding = new Padding(15) };
             body.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            for (int index = 0; index < 6; index++) body.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            for (int index = 0; index < 8; index++) body.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             body.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             body.Controls.Add(payout, 0, 0);
-            body.Controls.Add(options, 0, 1);
-            body.Controls.Add(help, 0, 2);
-            body.Controls.Add(actions, 0, 3);
-            body.Controls.Add(status, 0, 4);
-            body.Controls.Add(new Label { Text = "Miner output", AutoSize = true, Font = new Font(Font, FontStyle.Bold) }, 0, 5);
-            body.Controls.Add(log, 0, 6);
+            body.Controls.Add(walletTools, 0, 1);
+            body.Controls.Add(walletBalancePanel, 0, 2);
+            body.Controls.Add(options, 0, 3);
+            body.Controls.Add(help, 0, 4);
+            body.Controls.Add(actions, 0, 5);
+            body.Controls.Add(status, 0, 6);
+            body.Controls.Add(new Label { Text = "Miner output", AutoSize = true, Font = new Font(Font, FontStyle.Bold) }, 0, 7);
+            body.Controls.Add(log, 0, 8);
             var root = new TableLayoutPanel { ColumnCount = 1, RowCount = 2, Dock = DockStyle.Fill };
             root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -135,6 +165,9 @@ namespace DoodleverseMiner
             Controls.Add(root);
 
             open.Click += ChooseBackup;
+            wallets.Click += (sender, args) => OpenWalletManager();
+            keeperWallet.Click += (sender, args) => OpenKeeperWallet();
+            paperMaker.Click += (sender, args) => OpenPaperMaker();
             start.Click += (sender, args) => StartMiner(false);
             benchmark.Click += (sender, args) => StartMiner(true);
             stop.Click += (sender, args) => RequestStop();
@@ -150,7 +183,12 @@ namespace DoodleverseMiner
                 }
             };
             logTimer.Tick += (sender, args) => ReadLogs();
-            status.Text = "Ready. Enter a payout address or open a wallet backup.";
+            balanceTimer.Tick += RefreshWalletBalance;
+            address.TextChanged += ResetWalletBalance;
+            network.SelectedIndexChanged += ResetWalletBalance;
+            keeperPort.TextChanged += ResetWalletBalance;
+            ResetWalletBalance(this, EventArgs.Empty);
+            status.Text = "Ready. Enter a payout address or choose one in Wallet Manager.";
             UpdateControls();
         }
 
@@ -167,35 +205,147 @@ namespace DoodleverseMiner
         {
             bool idle = miner == null && !importing;
             address.Enabled = network.Enabled = keeperPort.Enabled = batch.Enabled = once.Enabled = idle;
-            open.Enabled = start.Enabled = benchmark.Enabled = idle;
+            open.Enabled = wallets.Enabled = start.Enabled = benchmark.Enabled = idle;
             stop.Enabled = miner != null && !stopRequested;
         }
 
         private async void ChooseBackup(object sender, EventArgs args)
         {
             if (miner != null || importing) return;
-            using (var file = new OpenFileDialog { Title = "Open a Doodleverse wallet backup",
-                Filter = "Doodleverse wallet or address (*.json)|*.json", CheckFileExists = true,
-                CheckPathExists = true, RestoreDirectory = true, Multiselect = false })
+            string selected = WalletFiles.ChooseBackup(this);
+            if (selected == null) return;
+            importing = true;
+            UpdateControls();
+            try
             {
-                if (file.ShowDialog(this) != DialogResult.OK) return;
-                string selected = file.FileName;
-                importing = true;
-                UpdateControls();
-                try
-                {
-                    PayoutAddress payout = await Task.Run(() => PayoutAddress.FromFile(selected));
-                    if (IsDisposed) return;
-                    network.SelectedItem = payout.Network;
-                    address.Text = payout.Address;
-                    status.Text = "Payout address loaded. Review the address and network before mining.";
-                }
-                catch (InvalidDataException error) { if (!IsDisposed) status.Text = error.Message; }
-                catch (IOException) { if (!IsDisposed) status.Text = "The backup could not be opened."; }
-                catch (UnauthorizedAccessException) { if (!IsDisposed) status.Text = "Windows could not read the selected backup."; }
-                catch (System.Security.Cryptography.CryptographicException) { if (!IsDisposed) status.Text = "Windows could not verify the backup's public key."; }
-                finally { importing = false; if (!IsDisposed) UpdateControls(); }
+                PayoutAddress payout = await Task.Run(() => PayoutAddress.FromFile(selected));
+                if (!IsDisposed) SetPayout(payout);
             }
+            catch (InvalidDataException error) { if (!IsDisposed) status.Text = error.Message; }
+            catch (IOException) { if (!IsDisposed) status.Text = "The backup could not be opened."; }
+            catch (UnauthorizedAccessException) { if (!IsDisposed) status.Text = "Windows could not read the selected backup."; }
+            catch (System.Security.Cryptography.CryptographicException) { if (!IsDisposed) status.Text = "Windows could not verify the backup's public key."; }
+            finally { importing = false; if (!IsDisposed) UpdateControls(); }
+        }
+
+        private void SetPayout(PayoutAddress payout)
+        {
+            network.SelectedItem = payout.Network;
+            address.Text = payout.Address;
+            status.Text = "Payout address loaded. Review the address and network before mining.";
+        }
+
+        private void ResetWalletBalance(object sender, EventArgs args)
+        {
+            CancelWalletBalance();
+            balancePayout = null;
+            string publicAddress = address.Text.Trim();
+            if (publicAddress.Length == 0)
+            {
+                ShowWalletBalance("No wallet selected", "Choose a saved wallet or enter a public DVC payout address.");
+                return;
+            }
+            // Read the edit text so even a port change that has not lost focus clears the old total.
+            if (!Int32.TryParse(keeperPort.Text, NumberStyles.None, CultureInfo.CurrentCulture, out balancePort) ||
+                balancePort < 1 || balancePort > 65535)
+            {
+                ShowWalletBalance("Unavailable", "Enter the port of your local Keeper.");
+                return;
+            }
+            try { balancePayout = PayoutAddress.FromAddress(publicAddress, (Network)network.SelectedItem); }
+            catch (InvalidDataException error)
+            {
+                ShowWalletBalance("Unavailable", error.Message);
+                return;
+            }
+            ShowWalletBalance("Checking…", "Reading the balance from local Keeper.");
+            balanceTimer.Interval = 400;
+            balanceTimer.Start();
+        }
+
+        private async void RefreshWalletBalance(object sender, EventArgs args)
+        {
+            balanceTimer.Stop();
+            var payout = balancePayout;
+            if (payout == null || balanceLookup != null) return;
+            var lookup = new CancellationTokenSource();
+            balanceLookup = lookup;
+            try
+            {
+                WalletBalance result = await WalletBalance.ReadAsync(payout, balancePort, lookup.Token);
+                if (balanceLookup != lookup) return;
+                if (result == null)
+                    ShowWalletBalance("Unavailable", "Check that local Keeper is running on this port and network.");
+                else if (result.Syncing)
+                    ShowWalletBalance("Syncing…", "Keeper will show the balance when the node and wallet history catch up.");
+                else
+                {
+                    string unit = payout.Network.Id == "main" ? " DVC" : " test DVC";
+                    ShowWalletBalance(WalletBalance.FormatDvc(result.MaturedAtoms + result.ImmatureAtoms) + unit,
+                        "Matured " + WalletBalance.FormatDvc(result.MaturedAtoms) + " · Immature " +
+                        WalletBalance.FormatDvc(result.ImmatureAtoms) + " · Block " + result.Height.ToString("N0"));
+                }
+            }
+            finally
+            {
+                if (balanceLookup == lookup)
+                {
+                    balanceLookup = null;
+                    balanceTimer.Interval = BalanceRefreshMilliseconds;
+                    balanceTimer.Start();
+                }
+                lookup.Dispose();
+            }
+        }
+
+        private void ShowWalletBalance(string amount, string detail)
+        {
+            walletAmount.Text = amount;
+            walletBalanceDetail.Text = detail;
+        }
+
+        private void CancelWalletBalance()
+        {
+            balanceTimer.Stop();
+            var lookup = balanceLookup;
+            balanceLookup = null;
+            if (lookup != null) lookup.Cancel();
+        }
+
+        private void OpenWalletManager()
+        {
+            if (miner != null || importing) return;
+            try
+            {
+                using (var dialog = new WalletWindow(WalletCatalog.OnThisPc(), (Network)network.SelectedItem, address.Text.Trim()) { Icon = Icon })
+                    if (dialog.ShowDialog(this) == DialogResult.OK) SetPayout(dialog.SelectedPayout);
+            }
+            catch (IOException) { status.Text = "Windows user data folder unavailable."; }
+            catch (UnauthorizedAccessException) { status.Text = "Windows user data folder unavailable."; }
+        }
+
+        private void OpenKeeperWallet()
+        {
+            OpenWalletTool(MinerCommand.KeeperUrl((int)keeperPort.Value) + "/scrypt-wallet.html",
+                "Windows could not open the Keeper wallet in your browser.");
+        }
+
+        private void OpenPaperMaker()
+        {
+            string file = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, WalletFiles.PaperMaker);
+            if (!File.Exists(file))
+            {
+                status.Text = "Extract the full miner ZIP to open the paper wallet maker.";
+                return;
+            }
+            OpenWalletTool(file, "Windows could not open the offline paper wallet maker.");
+        }
+
+        private void OpenWalletTool(string target, string error)
+        {
+            try { using (Process.Start(new ProcessStartInfo(target) { UseShellExecute = true, Verb = "open" })) { } }
+            catch (Win32Exception) { status.Text = error; }
+            catch (InvalidOperationException) { status.Text = error; }
         }
 
         private async void StartMiner(bool checkOnly)
@@ -312,10 +462,13 @@ namespace DoodleverseMiner
         {
             if (disposing)
             {
+                CancelWalletBalance();
+                balanceTimer.Dispose();
                 logTimer.Dispose();
                 stopTimer.Dispose();
             }
             base.Dispose(disposing);
+            if (disposing && applicationIcon != null) applicationIcon.Dispose();
         }
 
         [STAThread]

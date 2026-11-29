@@ -41,6 +41,7 @@ test('reads only the pinned same-site files and authenticates their genesis, dig
     ...options,
     fetcher(url, init) {
       assert.equal(url, expectedUrls.shift());
+      assert.equal(init.cache, 'no-cache');
       assert.equal(init.redirect, 'error');
       assert.equal(init.credentials, 'omit');
       signals.push(init.signal);

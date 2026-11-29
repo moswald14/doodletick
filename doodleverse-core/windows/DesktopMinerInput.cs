@@ -60,6 +60,20 @@ namespace DoodleverseMiner
             Network = network;
         }
 
+        internal static PayoutAddress FromAddress(string address, Network network)
+        {
+            Validate(address, network);
+            return new PayoutAddress(address, network);
+        }
+
+        internal void Export(string path)
+        {
+            // The network ID and address have both passed their native validation.
+            byte[] json = Encoding.UTF8.GetBytes("{\"format\":\"" + PublicFormat + "\",\"network\":\"" +
+                Network.Id + "\",\"address\":\"" + Address + "\"}\n");
+            AtomicWalletFile.Write(path, output => output.Write(json, 0, json.Length));
+        }
+
         internal static PayoutAddress FromFile(string path)
         {
             using (var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
@@ -251,15 +265,18 @@ namespace DoodleverseMiner
     {
         internal static readonly int[] Batches = { 128, 256, 512 };
 
+        internal static string KeeperUrl(int port)
+        {
+            if (port < 1 || port > 65535) throw new InvalidDataException("Choose a local Keeper port.");
+            return "http://127.0.0.1:" + port.ToString(CultureInfo.InvariantCulture);
+        }
+
         internal static ProcessStartInfo Create(string bundleDirectory, Network network, string address,
             int port, int batch, bool benchmark, bool once)
         {
             if (Array.IndexOf(Batches, batch) < 0) throw new InvalidDataException("Choose a GPU batch size.");
-            if (!benchmark)
-            {
-                PayoutAddress.Validate(address, network);
-                if (port < 1 || port > 65535) throw new InvalidDataException("Choose a local Keeper port.");
-            }
+            if (!benchmark) PayoutAddress.Validate(address, network);
+            string keeperUrl = benchmark ? null : KeeperUrl(port);
 
             string directory = Path.GetFullPath(bundleDirectory);
             string runtime = Path.Combine(directory, "runtime", "deno.exe");
@@ -279,7 +296,7 @@ namespace DoodleverseMiner
             else
             {
                 arguments.AddRange(new[] { "--network", network.Id, "--address", address,
-                    "--keeper", "http://127.0.0.1:" + port.ToString(CultureInfo.InvariantCulture) });
+                    "--keeper", keeperUrl });
                 if (once) arguments.Add("--once");
             }
 

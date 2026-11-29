@@ -57,7 +57,7 @@ node through authenticated HTTPS ingress; see [the app guide](../doodletick/DOCS
 Neither package starts mining automatically. Native wallet keys stay in the browser.
 
 Managed mainnet nodes read the [public peer directory](https://moswald14.github.io/doodletick/network.json)
-at startup. Explicit peers have priority when configured. Core checks the directory’s
+at startup and refresh it every five minutes while running. Explicit peers have priority when configured. Core checks the directory’s
 starter blocks against the local chain and validates their transactions and proof of
 work. Public peers supply the ongoing connection and subsequent blocks.
 

@@ -1,3 +1,7 @@
+## 0.19.8b — Mainnet sync upkeep and wallet totals
+
+Managed mainnet nodes periodically refresh the public peer directory and verify new starter blocks. Core keeps reconnecting to peers in the background. The Windows miner adds its own icon and refreshes the selected wallet’s confirmed balance from local Keeper.
+
 ## 0.19.6b — Windows desktop miner and saved receiving address
 
 - Let the Windows GPU miner continue to the next job on the same device after a block is accepted.
