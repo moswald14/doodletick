@@ -1,4 +1,6 @@
-# Doodle Tick Keeper · 0.19.5b
+# Doodle Tick Keeper · 0.19.6b
+
+Open **Mushroom Miner** and save your public DVC receiving address with your Home Assistant sign-in. You can copy the address or the Windows command and download a public address file for the desktop miner.
 
 Unlock your Keeper vault and open **Total DVC** to see spendable amounts across tracked addresses, per-address balances and rewards that are still maturing. Your chosen mining reward address is saved for this Keeper account and DVC network. See the [Home Assistant guide](DOCS.md#mine-and-send-native-dvc).
 

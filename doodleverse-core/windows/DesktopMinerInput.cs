@@ -1,0 +1,297 @@
+// SPDX-License-Identifier: GPL-3.0-only
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Numerics;
+using System.Runtime.Serialization;
+using System.Runtime.Serialization.Json;
+using System.Security.Cryptography;
+using System.Text;
+using System.Xml;
+
+namespace DoodleverseMiner
+{
+    internal sealed class Network
+    {
+        internal readonly string Id;
+        internal readonly string Label;
+        internal readonly string Genesis;
+        internal readonly byte WalletPrefix;
+        internal readonly byte ScriptPrefix;
+
+        private Network(string id, string label, string genesis, byte walletPrefix, byte scriptPrefix)
+        {
+            Id = id;
+            Label = label;
+            Genesis = genesis;
+            WalletPrefix = walletPrefix;
+            ScriptPrefix = scriptPrefix;
+        }
+
+        internal static readonly Network[] All = {
+            new Network("main", "Main network (DVC)", "0307d627595365a02cbcfd7c2614be41b1f38989ac550f5499343226f1d2d9bb", 31, 50),
+            new Network("test", "Shared test network", "99e61f98fedac138dfb311d88779023b60aa9601f87d1c35d94e9a837f75ce05", 65, 127),
+            new Network("regtest", "Local test network", "e410039c6dc7111cf8b680962a2fc7fdafec5878f96dce4e79043d754417a44e", 112, 123)
+        };
+
+        internal static Network Find(string id)
+        {
+            return Array.Find(All, item => item.Id == id);
+        }
+
+        public override string ToString() { return Label; }
+    }
+
+    internal sealed class PayoutAddress
+    {
+        private const int MaxBackupBytes = 4096;
+        private const string Base58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+        private const string EncryptedFormat = "doodleverse-scrypt-wallet-v1";
+        private const string PublicFormat = "doodleverse-mining-address-v1";
+
+        internal readonly string Address;
+        internal readonly Network Network;
+
+        private PayoutAddress(string address, Network network)
+        {
+            Address = address;
+            Network = network;
+        }
+
+        internal static PayoutAddress FromFile(string path)
+        {
+            using (var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+                return ReadBackup(file);
+        }
+
+        internal static PayoutAddress ReadBackup(Stream file)
+        {
+            var bytes = new byte[MaxBackupBytes + 1];
+            try
+            {
+                int length = 0;
+                while (length < bytes.Length)
+                {
+                    int read = file.Read(bytes, length, bytes.Length - length);
+                    if (read == 0) break;
+                    length += read;
+                }
+                if (length > MaxBackupBytes) throw new InvalidDataException("Choose a wallet backup of 4 KB or less.");
+
+                int offset = length >= 3 && bytes[0] == 0xef && bytes[1] == 0xbb && bytes[2] == 0xbf ? 3 : 0;
+                RequireSingleObject(bytes, offset, length);
+                var limits = new XmlDictionaryReaderQuotas { MaxDepth = 12, MaxNameTableCharCount = MaxBackupBytes,
+                    MaxStringContentLength = MaxBackupBytes, MaxArrayLength = 16, MaxBytesPerRead = MaxBackupBytes };
+                using (var json = JsonReaderWriterFactory.CreateJsonReader(bytes, offset, length - offset,
+                    new UTF8Encoding(false, true), limits, null))
+                    return ReadPublicMetadata(json);
+            }
+            catch (XmlException) { throw InvalidBackup(); }
+            catch (SerializationException) { throw InvalidBackup(); }
+            catch (DecoderFallbackException) { throw InvalidBackup(); }
+            finally { Array.Clear(bytes, 0, bytes.Length); }
+        }
+
+        private static InvalidDataException InvalidBackup()
+        {
+            return new InvalidDataException("Choose a Doodleverse encrypted wallet backup or a public DVC mining address file.");
+        }
+
+        private static bool JsonWhitespace(byte value)
+        {
+            return value == ' ' || value == '\t' || value == '\r' || value == '\n';
+        }
+
+        private static void RequireSingleObject(byte[] bytes, int start, int length)
+        {
+            // The framework JSON reader stops at the root object even if
+            // another object follows. Check the tail without decoding values.
+            while (start < length && JsonWhitespace(bytes[start])) start++;
+            if (start == length || bytes[start] != '{') throw InvalidBackup();
+            bool quoted = false;
+            int depth = 0;
+            for (int index = start; index < length; index++)
+            {
+                byte value = bytes[index];
+                if (quoted)
+                {
+                    if (value == '\\') index++;
+                    else if (value == '"') quoted = false;
+                }
+                else if (value == '"') quoted = true;
+                else if (value == '{') depth++;
+                else if (value == '}' && --depth == 0)
+                {
+                    while (++index < length)
+                        if (!JsonWhitespace(bytes[index])) throw InvalidBackup();
+                    return;
+                }
+            }
+            throw InvalidBackup();
+        }
+
+        private static PayoutAddress ReadPublicMetadata(XmlDictionaryReader json)
+        {
+            if (json.MoveToContent() != XmlNodeType.Element || json.LocalName != "root" || json.GetAttribute("type") != "object")
+                throw InvalidBackup();
+
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            string format = null, networkId = null, address = null, genesis = null, publicKey = null;
+            json.ReadStartElement();
+            while (json.MoveToContent() == XmlNodeType.Element)
+            {
+                string field = json.LocalName;
+                if (json.NamespaceURI.Length != 0 || !seen.Add(field)) throw InvalidBackup();
+                string type = json.GetAttribute("type");
+                switch (field)
+                {
+                    case "format": format = ReadString(json, type); break;
+                    case "network": networkId = ReadString(json, type); break;
+                    case "address": address = ReadString(json, type); break;
+                    case "genesis": genesis = ReadString(json, type); break;
+                    case "version":
+                        if (type != "number" || json.ReadElementContentAsString() != "1") throw InvalidBackup();
+                        break;
+                    case "publicKey": publicKey = ReadString(json, type); break;
+                    case "kdf":
+                    case "cipher":
+                        if (type != "object") throw InvalidBackup();
+                        json.Skip();
+                        break;
+                    default: throw InvalidBackup();
+                }
+            }
+            json.ReadEndElement();
+            if (json.MoveToContent() != XmlNodeType.None) throw InvalidBackup();
+
+            Network network = Network.Find(networkId);
+            if (network == null) throw InvalidBackup();
+            bool encrypted = format == EncryptedFormat;
+            if (encrypted)
+            {
+                if (seen.Count != 8 || genesis != network.Genesis) throw InvalidBackup();
+            }
+            else if (format != PublicFormat || seen.Contains("genesis") || seen.Contains("publicKey") ||
+                seen.Contains("kdf") || seen.Contains("cipher")) throw InvalidBackup();
+
+            byte[] decoded = DecodeAddress(address, network, encrypted);
+            if (encrypted && !PublicKeyMatches(publicKey, decoded))
+                throw new InvalidDataException("The backup's public key and receiving address do not match.");
+            return new PayoutAddress(address, network);
+        }
+
+        private static string ReadString(XmlDictionaryReader json, string type)
+        {
+            if (type != "string") throw InvalidBackup();
+            return json.ReadElementContentAsString();
+        }
+
+        private static bool PublicKeyMatches(string publicKey, byte[] address)
+        {
+            if (publicKey == null || publicKey.Length != 66 ||
+                !(publicKey.StartsWith("02", StringComparison.Ordinal) || publicKey.StartsWith("03", StringComparison.Ordinal))) return false;
+            const string hex = "0123456789abcdef";
+            var key = new byte[33];
+            for (int index = 0; index < key.Length; index++)
+            {
+                int high = hex.IndexOf(publicKey[index * 2]), low = hex.IndexOf(publicKey[index * 2 + 1]);
+                if (high < 0 || low < 0) return false;
+                key[index] = (byte)(high * 16 + low);
+            }
+            using (var sha = SHA256.Create())
+            using (var ripe = RIPEMD160.Create())
+            {
+                byte[] hash = ripe.ComputeHash(sha.ComputeHash(key));
+                for (int index = 0; index < hash.Length; index++)
+                    if (hash[index] != address[index + 1]) return false;
+            }
+            return true;
+        }
+
+        internal static void Validate(string address, Network network)
+        {
+            DecodeAddress(address, network, false);
+        }
+
+        private static byte[] DecodeAddress(string address, Network network, bool walletOnly)
+        {
+            if (network == null || address == null || address.Length < 26 || address.Length > 35)
+                throw new InvalidDataException("Enter a public DVC receiving address.");
+
+            BigInteger value = BigInteger.Zero;
+            foreach (char character in address)
+            {
+                int digit = Base58.IndexOf(character);
+                if (digit < 0) throw new InvalidDataException("Enter a public DVC receiving address.");
+                value = value * 58 + digit;
+            }
+            byte[] littleEndian = value.ToByteArray();
+            // DVC's supported prefixes are below 128. A 25-byte address
+            // therefore needs neither leading zeroes nor a sign-extension byte.
+            if (address[0] == '1' || littleEndian.Length != 25)
+                throw new InvalidDataException("Enter a public DVC receiving address.");
+            Array.Reverse(littleEndian);
+            if (littleEndian[0] != network.WalletPrefix && (walletOnly || littleEndian[0] != network.ScriptPrefix))
+                throw new InvalidDataException("This receiving address belongs to a different network or wallet type.");
+
+            using (var sha = SHA256.Create())
+            {
+                byte[] check = sha.ComputeHash(sha.ComputeHash(littleEndian, 0, 21));
+                for (int index = 0; index < 4; index++)
+                    if (check[index] != littleEndian[21 + index])
+                        throw new InvalidDataException("The receiving address checksum is invalid. Copy the address again.");
+            }
+            return littleEndian;
+        }
+    }
+
+    internal static class MinerCommand
+    {
+        internal static readonly int[] Batches = { 128, 256, 512 };
+
+        internal static ProcessStartInfo Create(string bundleDirectory, Network network, string address,
+            int port, int batch, bool benchmark, bool once)
+        {
+            if (Array.IndexOf(Batches, batch) < 0) throw new InvalidDataException("Choose a GPU batch size.");
+            if (!benchmark)
+            {
+                PayoutAddress.Validate(address, network);
+                if (port < 1 || port > 65535) throw new InvalidDataException("Choose a local Keeper port.");
+            }
+
+            string directory = Path.GetFullPath(bundleDirectory);
+            string runtime = Path.Combine(directory, "runtime", "deno.exe");
+            string script = Path.Combine(directory, "doodleverse-core", "windows", "mine-scrypt-cli.mjs");
+            if (!File.Exists(runtime) || !File.Exists(script))
+                throw new InvalidDataException("Extract the full Windows miner ZIP and run this app from that folder.");
+
+            var arguments = new List<string> { "run", "--unstable-webgpu", "--no-config", "--no-lock", "--no-prompt", "--cached-only" };
+            if (!benchmark) arguments.Add("--allow-net=127.0.0.1");
+            // The script path is fixed within the bundle. User inputs below
+            // are restricted to address digits, a network ID and port/batch numbers.
+            arguments.Add("\"" + script + "\"");
+            arguments.Add("--stop-on-stdin");
+            arguments.Add("--batch");
+            arguments.Add(batch.ToString(CultureInfo.InvariantCulture));
+            if (benchmark) arguments.Add("--benchmark");
+            else
+            {
+                arguments.AddRange(new[] { "--network", network.Id, "--address", address,
+                    "--keeper", "http://127.0.0.1:" + port.ToString(CultureInfo.InvariantCulture) });
+                if (once) arguments.Add("--once");
+            }
+
+            var start = new ProcessStartInfo(runtime, String.Join(" ", arguments)) {
+                WorkingDirectory = directory, UseShellExecute = false, CreateNoWindow = true,
+                RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
+                StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8
+            };
+            start.EnvironmentVariables["NO_PROXY"] = "127.0.0.1";
+            start.EnvironmentVariables["DENO_NO_UPDATE_CHECK"] = "1";
+            start.EnvironmentVariables["NO_COLOR"] = "1";
+            return start;
+        }
+    }
+}

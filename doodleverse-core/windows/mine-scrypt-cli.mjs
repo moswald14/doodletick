@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-import { DVC_SCRYPT_CLI_BATCHES, mineScryptGpu } from '../../keeper/public/dvc-scrypt-miner.mjs';
+import { DVC_SCRYPT_CLI_BATCHES, createScryptGpuSession } from '../../keeper/public/dvc-scrypt-miner.mjs';
 import { SCRYPT_NETWORKS } from '../../keeper/dvc-scrypt-protocol.mjs';
 
 const DEFAULT_KEEPER = 'http://127.0.0.1:4329';
@@ -14,7 +14,7 @@ const HEX256 = /^[0-9a-f]{64}$/;
 const values = new Map([
   ['--network', 'network'], ['--address', 'address'], ['--keeper', 'keeper'], ['--batch', 'batchSize'],
 ]);
-const switches = new Map([['--benchmark', 'benchmark'], ['--once', 'once'], ['--help', 'help'], ['-h', 'help']]);
+const switches = new Map([['--benchmark', 'benchmark'], ['--once', 'once'], ['--stop-on-stdin', 'stopOnStdin'], ['--help', 'help'], ['-h', 'help']]);
 
 const helpText = `Doodleverse Scrypt GPU command-line miner
 
@@ -27,6 +27,7 @@ Benchmark GPU hashing:
 
 Default Keeper is ${DEFAULT_KEEPER}. Default batch size is 128.
 Use Ctrl+C to stop. A benchmark runs for up to 30 seconds.
+Use --stop-on-stdin to let a launcher stop the miner by closing its input pipe.
 `;
 
 function keeperOrigin(value) {
@@ -36,7 +37,7 @@ function keeperOrigin(value) {
 }
 
 export function parseScryptCliArgs(args) {
-  const options = { keeper: DEFAULT_KEEPER, batchSize: 128, benchmark: false, once: false, help: false };
+  const options = { keeper: DEFAULT_KEEPER, batchSize: 128, benchmark: false, once: false, stopOnStdin: false, help: false };
   const seen = new Set();
   for (let i = 0; i < args.length; i++) {
     const flag = args[i], key = switches.get(flag) ?? values.get(flag);
@@ -55,7 +56,7 @@ export function parseScryptCliArgs(args) {
   }
   if (options.help) return options;
   if (options.benchmark) {
-    if (['network', 'address', 'keeper', 'once'].some(key => seen.has(key))) throw Error('Benchmark mode accepts only an optional GPU batch size.');
+    if (['network', 'address', 'keeper', 'once'].some(key => seen.has(key))) throw Error('Benchmark mode accepts only --batch and --stop-on-stdin.');
   } else {
     if (!Object.hasOwn(SCRYPT_NETWORKS, options.network)) throw Error('Choose --network main, test, or regtest before mining.');
     if (!RECEIVING_ADDRESS.test(options.address || '')) throw Error('Use --address with a public Doodleverse receiving address.');
@@ -149,8 +150,14 @@ function roundProgress(log) {
   };
 }
 
-export async function runScryptCli(options, {
-  fetcher = fetch, mineRound = mineScryptGpu, signal = new AbortController().signal,
+export async function runScryptCli(options, runtime = {}) {
+  const session = runtime.mineRound ? null : createScryptGpuSession();
+  try { return await runWithGpu(options, { ...runtime, mineRound: runtime.mineRound ?? session.mine }); }
+  finally { session?.close(); }
+}
+
+async function runWithGpu(options, {
+  fetcher = fetch, mineRound, signal = new AbortController().signal,
   log = console.log, wait = waitForRetry, now = Date.now,
 } = {}) {
   if (options.help) { log(helpText); return; }
@@ -174,7 +181,8 @@ export async function runScryptCli(options, {
   if (status.network !== network || status.genesis !== SCRYPT_NETWORKS[network].genesis) throw Error('The local Keeper is connected to a different Doodleverse network.');
   const checked = await requestKeeper(keeper, 'check-address', { address }, signal, fetcher);
   if (checked.network !== network) throw Error('Keeper could not verify the receiving address on the selected network.');
-  log(`Mining Doodleverse ${network} using WebGPU with ${batchSize} hashes per batch. Press Ctrl+C to stop.`);
+  const stopHint = options.stopOnStdin ? 'Use Stop in the launcher.' : 'Press Ctrl+C to stop.';
+  log(`Mining Doodleverse ${network} using WebGPU with ${batchSize} hashes per batch. ${stopHint}`);
 
   while (!signal.aborted) {
     let submitted = false;
@@ -215,18 +223,45 @@ export async function runScryptCli(options, {
   }
 }
 
+export function watchMinerInput(readable, stop) {
+  const reader = readable.getReader();
+  let disposed = false;
+  const watch = (async () => {
+    try { while (!(await reader.read()).done) { /* Only EOF is a stop request. */ } }
+    catch { /* A broken input pipe also ends launcher ownership. */ }
+    finally {
+      reader.releaseLock();
+      if (!disposed) stop.abort();
+    }
+  })();
+  return async () => {
+    disposed = true;
+    await reader.cancel().catch(() => {});
+    await watch;
+  };
+}
+
 async function main(runtime) {
   const stop = new AbortController(), interrupt = () => stop.abort();
+  let closeInput;
   runtime.addSignalListener('SIGINT', interrupt);
   try {
-    await runScryptCli(parseScryptCliArgs(runtime.args), { signal: stop.signal });
+    const options = parseScryptCliArgs(runtime.args);
+    if (options.stopOnStdin && !options.help) {
+      if (runtime.stdin.isTerminal()) throw Error('Redirect standard input to use --stop-on-stdin.');
+      closeInput = watchMinerInput(runtime.stdin.readable, stop);
+    }
+    await runScryptCli(options, { signal: stop.signal });
     if (stop.signal.aborted) logStopped();
     return stop.signal.aborted ? 130 : 0;
   } catch (error) {
     if (stop.signal.aborted && error?.name === 'AbortError') { logStopped(); return 130; }
     console.error(error.message);
     return 1;
-  } finally { runtime.removeSignalListener('SIGINT', interrupt); }
+  } finally {
+    await closeInput?.();
+    runtime.removeSignalListener('SIGINT', interrupt);
+  }
 }
 
 const logStopped = () => console.log('Mining stopped.');

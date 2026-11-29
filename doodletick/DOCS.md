@@ -1,4 +1,4 @@
-# Doodle Tick Keeper 0.19.5b for Home Assistant
+# Doodle Tick Keeper 0.19.6b for Home Assistant
 
 This app keeps a local room directory, signed witness, shared mushroom garden and Doodleverse Core node online. It serves the creator vault, file library, arcade, color clock, native wallet and GPU miner through Home Assistant's authenticated Web UI. Your computer performs GPU mining; the Home Assistant node validates blocks and payments.
 
@@ -10,11 +10,13 @@ Open **Studio → Export → Make share file** in Keeper. Choose what to share a
 
 Add `https://github.com/moswald14/doodletick` through **Settings → Apps → Install app → Repositories**, then install **Doodle Tick Keeper**. Home Assistant OS must use 64-bit ARM or AMD64. Supervisor downloads the image for your device from the project's registry. For a new installation, start it and open **Web UI**. If replacing a local app, complete [the offline migration](MIGRATION.md) before the repository app's first start.
 
-For an existing repository installation, make a backup and choose **Update** on that app. If the update is missing, check for updates in the app store and confirm that the app comes from `moswald14/doodletick`. After restart, verify the original Keeper identity and the **DOODLE TICK 0.19.5b** label. Then enable **Start on boot**, **Watchdog** and **Auto update**.
+For an existing repository installation, make a backup and choose **Update** on that app. If the update is missing, check for updates in the app store and confirm that the app comes from `moswald14/doodletick`. After restart, verify the original Keeper identity and the **DOODLE TICK 0.19.6b** label. Then enable **Start on boot**, **Watchdog** and **Auto update**.
 
 ## Mine and send native DVC
 
 Open Home Assistant over trusted HTTPS, choose **Doodleverse Coin**, and check the displayed node network. **Your wallet · Receive & send** creates an encrypted native wallet or restores its encrypted backup. Save that backup and its password separately from Home Assistant backups. Mining needs only the public receiving address; the wallet can remain locked.
+
+Mushroom Miner can save a public reward address for the signed-in Home Assistant account. Reopen Keeper under the same sign-in to recall it. Use **Copy Windows command** to run the terminal miner on your PC or **Download mining address** to open the public address file in the Windows GUI. Home Assistant handles sign-in and Keeper stores only the public address for that network.
 
 With the creator vault unlocked, open **Total DVC** in Keeper to review spendable, immature and pending amounts by tracked address. The total matches the connected DVC network. You can save a public receiving address for **Reward address** and switch between multiple native wallets on that network. Optional watch-only notes for other networks display the public addresses you enter.
 

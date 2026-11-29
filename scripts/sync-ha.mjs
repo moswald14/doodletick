@@ -54,6 +54,9 @@ export function adaptForHomeAssistant(name, source) {
     for (const icon of manifest.icons) icon.src = './logo.svg';
     content = compactJson(manifest);
   }
+  if (name === 'public/scrypt.html') {
+    content = replaceRequired(content, '<html lang="en">', '<html lang="en" data-keeper-host="home-assistant">', name);
+  }
   return content;
 }
 

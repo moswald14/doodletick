@@ -259,9 +259,40 @@ fn self_test() {
  * bounded to 60 wall-clock seconds including preparation and verification.
  * Already submitted work can finish after Stop, but its result is never accepted.
  * environment is a lifecycle test seam, not a CPU mining implementation. */
-export async function mineScryptGpu({ header, target, startNonce, signal,
+export function mineScryptGpu(options, environment) {
+  return mineScryptGpuRound(options, environment);
+}
+
+// A command-line invocation has one device lifetime even as job headers change.
+// Each round still runs the shader self-tests and verifies its own candidate.
+export function createScryptGpuSession(environment = {}) {
+  const session = { device: undefined, loss: undefined, onLoss: undefined };
+  let busy = false, closed = false;
+  return {
+    async mine(options) {
+      if (closed || busy) throw Error('The Scrypt GPU session is closed or already mining.');
+      busy = true;
+      try { return await mineScryptGpuRound(options, environment, session); }
+      finally { busy = false; }
+    },
+    close() {
+      if (busy) throw Error('Wait for the Scrypt GPU round to stop before closing its session.');
+      if (closed) return;
+      closed = true;
+      try { session.device?.destroy(); } catch {}
+      session.device = undefined;
+    },
+  };
+}
+
+function gpuFailure(message, cause) {
+  const detail = typeof cause?.message === 'string' ? cause.message.replace(/[\p{Cc}\p{Cf}]/gu, ' ').trim().slice(0, 240) : '';
+  return Error(detail ? message + ' ' + detail : message, { cause });
+}
+
+async function mineScryptGpuRound({ header, target, startNonce, signal,
   isVisible = () => true, onProgress = () => {}, maxSeconds = MAX_SECONDS,
-  maxCandidates = MAX_CANDIDATES, intensity = 'balanced', cliBatchSize } = {}, environment = {}) {
+  maxCandidates = MAX_CANDIDATES, intensity = 'balanced', cliBatchSize } = {}, environment = {}, session) {
   checkHeader(header); checkTarget(target);
   if (typeof maxSeconds !== 'number' || !Number.isFinite(maxSeconds) || maxSeconds <= 0 || maxSeconds > MAX_SECONDS) throw Error('A Scrypt GPU round must last at most 60 seconds.');
   if (!Number.isSafeInteger(maxCandidates) || maxCandidates < 1 || maxCandidates > MAX_CANDIDATES) throw Error('A Scrypt GPU round may search at most 1,048,576 candidates.');
@@ -278,13 +309,13 @@ export async function mineScryptGpu({ header, target, startNonce, signal,
   const doc = has(environment, 'document') ? environment.document : globalThis.document;
   const page = has(environment, 'page') ? environment.page : globalThis.window;
   const now = environment.now ?? (() => performance.now()), startedAt = now(), deadline = startedAt + maxSeconds * 1000;
-  let attempts = 0, device, closed = false, ending, timer, restTimer, resolveEnd;
+  let attempts = 0, device = session?.device, closed = false, ending, timer, restTimer, resolveEnd, phase = 'preparing';
   const end = new Promise(resolve => { resolveEnd = resolve; }), buffers = [], destroyed = new WeakSet();
   const verifier = new AbortController();
   const destroy = value => { if (!value || destroyed.has(value)) return; destroyed.add(value); try { value.destroy(); } catch {} };
   const result = (status, nonce = null, candidateHeader = null, hash = null) => ({ status, nonce, header: candidateHeader, hash, attempts,
     elapsedMs: Math.max(0, now() - startedAt), nextNonce: nextNonce <= MAX_NONCE ? nextNonce : null, algorithm: DVC_SCRYPT_ALGORITHM, backend: 'webgpu' });
-  function finish(reason) { if (ending || closed) return; ending = reason; verifier.abort(); destroy(device); resolveEnd(HALT); }
+  function finish(reason) { if (ending || closed) return; ending = reason; verifier.abort(); if (!session) destroy(device); resolveEnd(HALT); }
   function checkpoint() {
     if (!ending && (signal?.aborted || doc?.visibilityState === 'hidden' || !isVisible())) finish('stopped');
     if (!ending && now() >= deadline) finish('exhausted');
@@ -299,22 +330,40 @@ export async function mineScryptGpu({ header, target, startNonce, signal,
   }
   const stop = () => finish('stopped');
   const visibility = () => { if (doc?.visibilityState === 'hidden') stop(); };
-  const gpuError = () => finish(Error('Scrypt GPU work failed a device validation check. No result was accepted.'));
-  const progress = phase => { onProgress({ phase, attempts, elapsedMs: Math.max(0, now() - startedAt), nextNonce: nextNonce <= MAX_NONCE ? nextNonce : null,
-    algorithm: DVC_SCRYPT_ALGORITHM, intensity, backend: 'webgpu' }); checkpoint(); };
+  const gpuError = event => finish(gpuFailure('Scrypt GPU work failed a device validation check while ' + phase + '.', event.error));
+  function progress(nextPhase) {
+    phase = nextPhase;
+    onProgress({ phase, attempts, elapsedMs: Math.max(0, now() - startedAt), nextNonce: nextNonce <= MAX_NONCE ? nextNonce : null,
+      algorithm: DVC_SCRYPT_ALGORITHM, intensity, backend: 'webgpu' });
+    checkpoint();
+  }
   try {
     checkpoint();
+    if (session?.loss) throw session.loss;
     if (!gpu?.requestAdapter) throw Error('WebGPU is unavailable. No CPU miner was started.');
     if (!globalThis.crypto?.subtle) throw Error('Secure Web Crypto is required to verify Scrypt GPU results.');
     signal?.addEventListener('abort', stop, { once: true }); doc?.addEventListener('visibilitychange', visibility); page?.addEventListener('pagehide', stop);
     timer = setTimeout(() => finish('exhausted'), maxSeconds * 1000);
     progress('preparing');
-    const adapter = await active(gpu.requestAdapter({ powerPreference: profile.powerPreference, forceFallbackAdapter: false }));
-    if (!adapter) throw Error('No WebGPU adapter is available. No CPU miner was started.');
-    if ((adapter.info?.isFallbackAdapter ?? adapter.isFallbackAdapter) !== false) throw Error('A hardware WebGPU adapter could not be confirmed. Software fallback mining is disabled.');
-    device = await active(adapter.requestDevice(), destroy);
+    if (session) session.onLoss = finish;
+    if (!device) {
+      const adapter = await active(gpu.requestAdapter({ powerPreference: profile.powerPreference, forceFallbackAdapter: false }));
+      if (!adapter) throw Error('No WebGPU adapter is available. No CPU miner was started.');
+      if ((adapter.info?.isFallbackAdapter ?? adapter.isFallbackAdapter) !== false) throw Error('A hardware WebGPU adapter could not be confirmed. Software fallback mining is disabled.');
+      device = await active(adapter.requestDevice(), destroy);
+      if (session) session.device = device;
+      const lost = details => {
+        const error = gpuFailure('The Scrypt GPU device was lost. Restart mining to try again.', details);
+        if (session) { session.loss = error; session.onLoss?.(error); }
+        else finish(error);
+      };
+      device.lost.then(lost, lost);
+    }
     device.addEventListener('uncapturederror', gpuError);
-    device.lost.then(() => { if (!closed && !ending) finish(Error('The Scrypt GPU device was lost. Restart mining to try again.')); }, () => finish(Error('The Scrypt GPU device was lost. Restart mining to try again.')));
+    const scratchSize = profile.batchSize * SCRATCH_BYTES_PER_NONCE;
+    if (scratchSize > Math.min(device.limits?.maxBufferSize ?? Infinity, device.limits?.maxStorageBufferBindingSize ?? Infinity)) {
+      throw Error('The WebGPU device cannot allocate the selected batch size. Choose a smaller batch.');
+    }
     const shader = device.createShaderModule({ label: 'DVC Scrypt 1024/1/1', code: SHADER });
     const compilation = await active(shader.getCompilationInfo());
     const compileError = compilation.messages.find(message => message.type === 'error');
@@ -324,13 +373,17 @@ export async function mineScryptGpu({ header, target, startNonce, signal,
       { binding: 2, visibility: 4, buffer: { type: 'storage' } },
     ] });
     const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
-    const testPipeline = await active(device.createComputePipelineAsync({ layout: pipelineLayout, compute: { module: shader, entryPoint: 'self_test' } }));
-    const searchPipeline = await active(device.createComputePipelineAsync({ layout: pipelineLayout, compute: { module: shader, entryPoint: 'search' } }));
+    async function pipeline(entryPoint) {
+      try { return await active(device.createComputePipelineAsync({ layout: pipelineLayout, compute: { module: shader, entryPoint } })); }
+      catch (error) { if (error === HALT) throw error; throw gpuFailure('Scrypt GPU pipeline preparation failed.', error); }
+    }
+    const testPipeline = await pipeline('self_test');
+    const searchPipeline = await pipeline('search');
     const allocate = (size, usage) => { const buffer = device.createBuffer({ size, usage }); buffers.push(buffer); return buffer; };
     const params = allocate(PARAM_BYTES, USAGE.STORAGE | USAGE.COPY_DST);
     const output = allocate(OUTPUT_BYTES, USAGE.STORAGE | USAGE.COPY_SRC | USAGE.COPY_DST);
     const readback = allocate(OUTPUT_BYTES, USAGE.MAP_READ | USAGE.COPY_DST);
-    const scratch = allocate(profile.batchSize * SCRATCH_BYTES_PER_NONCE, USAGE.STORAGE);
+    const scratch = allocate(scratchSize, USAGE.STORAGE);
     const group = device.createBindGroup({ layout, entries: [{ binding: 0, resource: { buffer: params } },
       { binding: 1, resource: { buffer: output } }, { binding: 2, resource: { buffer: scratch } }] });
     async function dispatch(pipeline, input, groups) {
@@ -339,8 +392,15 @@ export async function mineScryptGpu({ header, target, startNonce, signal,
       const encoder = device.createCommandEncoder(), pass = encoder.beginComputePass();
       pass.setPipeline(pipeline); pass.setBindGroup(0, group); pass.dispatchWorkgroups(groups); pass.end();
       encoder.copyBufferToBuffer(output, 0, readback, 0, OUTPUT_BYTES);
-      checkpoint(); device.queue.submit([encoder.finish()]); await active(readback.mapAsync(1));
-      try { return readback.getMappedRange().slice(0); } finally { readback.unmap(); }
+      checkpoint(); device.queue.submit([encoder.finish()]);
+      try {
+        if (session) await active(device.queue.onSubmittedWorkDone());
+        await active(readback.mapAsync(1));
+        try { return readback.getMappedRange().slice(0); } finally { readback.unmap(); }
+      } catch (error) {
+        if (error === HALT) throw error;
+        throw gpuFailure('Scrypt GPU readback failed while ' + phase + '.', error);
+      }
     }
     progress('self-testing');
     const zero = new Uint8Array(80), patterned = Uint8Array.from({ length: 80 }, (_, i) => i);
@@ -387,6 +447,8 @@ export async function mineScryptGpu({ header, target, startNonce, signal,
   } finally {
     closed = true; verifier.abort(); clearTimeout(timer); clearTimeout(restTimer);
     signal?.removeEventListener('abort', stop); doc?.removeEventListener('visibilitychange', visibility); page?.removeEventListener('pagehide', stop);
-    device?.removeEventListener('uncapturederror', gpuError); for (const buffer of buffers) destroy(buffer); destroy(device);
+    if (session) session.onLoss = undefined;
+    device?.removeEventListener('uncapturederror', gpuError); for (const buffer of buffers) destroy(buffer);
+    if (!session) destroy(device);
   }
 }

@@ -61,6 +61,12 @@ test('authenticated ingress serves relative UI, protects mutations, signs proofs
     for (const name of ['scrypt.html', 'scrypt-wallet.html']) {
       const source = await (await fetch(base + '/' + name)).text();
       assert.match(source, /href="\.\/scrypt-paper-wallet\.html" download=/);
+      if (name === 'scrypt.html') assert.match(source, /data-keeper-host="home-assistant"/);
+    }
+    for (const module of ['dvc-account-addresses.mjs', 'dvc-account-total.mjs']) {
+      const asset = await fetch(base + '/' + module);
+      assert.equal(asset.status, 200, module);
+      assert.match(asset.headers.get('content-type'), /javascript/, module);
     }
     const paper = await fetch(base + '/scrypt-paper-wallet.html');
     assert.equal(paper.status, 200);

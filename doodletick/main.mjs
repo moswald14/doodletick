@@ -6,6 +6,7 @@ import { readMozCorpProviderOptions } from './mozcorp-options.mjs';
 import { readCoreOptions } from './core-options.mjs';
 import { startCoreProcess } from './core-process.mjs';
 import { createCoreRpc } from './keeper/dvc-scrypt-node.mjs';
+import { createMiningAddressHandler } from './mining-address.mjs';
 import { jazzConfigFromAddonOptions } from './jazz-options.mjs';
 process.umask(0o077);
 let keeper, gateway, core, stopping = false;
@@ -37,6 +38,7 @@ try {
   let scryptOptions;
   try {
     const options = await readCoreOptions();
+    scryptOptions = { network: options.network };
     if (options.enabled) {
       core = await startCoreProcess({ ...options, dataDir: '/data/doodleverse-core/' + options.network,
         signal: startupAbort.signal, startupTimeoutMs: 30000,
@@ -54,7 +56,8 @@ try {
   } catch { console.error('Optional Jazz naming settings are unavailable. Paid naming remains off.'); }
   keeper = await createKeeperServer({ dataDir: '/data/keeper', lockDir, mozcorpOptions: { provider }, scryptOptions, jazzOptions: { config: jazzConfigFromAddonOptions(addonOptions) }, jazzRadioOptions: { enabled: true, homeAssistant: true } });
   if (stopping) throw Error('App stopped during startup.');
-  gateway = createIngressServer({ keeperPort: keeper.port, control: { status: () => keeper.vpn.status() }, healthy: () => !core || core.healthy() });
+  const miningAddress = scryptOptions && createMiningAddressHandler({ dataDir: '/data/keeper', network: scryptOptions.network });
+  gateway = createIngressServer({ keeperPort: keeper.port, control: { status: () => keeper.vpn.status() }, miningAddress, healthy: () => !core || core.healthy() });
   await new Promise((resolve, reject) => { gateway.once('error', reject); gateway.listen(8099, '0.0.0.0', resolve); });
   console.log('Doodle Tick is ready through authenticated Home Assistant ingress. Open Web UI to pair browsers directly.');
 } catch (e) {

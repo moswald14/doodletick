@@ -49,12 +49,18 @@ class Element extends EventTarget {
   fire(name) { const event = new Event(name, { cancelable: true }); this.dispatchEvent(event); return event; }
   setAttribute(name, value) { this.attributes.set(name, value); }
   click() { if (this.disabled) return false; this.fire('click'); return true; }
+  focus() { this.focused = true; }
+  select() { this.selection = this.value; }
 }
 
-function fixture({ connected = true, serverHook, candidate = { transactionCount: 0, feesAtoms: 0 }, storage = new Map(), hash = '' } = {}) {
-  const elements = new Map(), calls = [], miners = [], jobs = [], timers = new Map();
+function fixture({ connected = true, serverHook, candidate = { transactionCount: 0, feesAtoms: 0 }, storage = new Map(), hash = '',
+  homeAssistant = false, network = 'regtest', savedAddress = null, clipboardBlocked = false } = {}) {
+  const elements = new Map(), calls = [], miners = [], jobs = [], timers = new Map(), copied = [], downloads = [], storageReads = [];
+  const downloadUrls = new Map();
+  let downloadSequence = 0;
   let clock = 0, timerId = 0, hook = serverHook;
-  let nodeStatus = { connected, network: 'regtest', genesis: WALLET_NETWORKS.regtest.genesis, height: 1, peers: 0, message: 'No Core node configured.' };
+  let nodeStatus = { connected, network, genesis: WALLET_NETWORKS[network].genesis, height: 1, peers: 0, message: 'No Core node configured.' };
+  const linked = new Map([[network, savedAddress]]);
   let mempool = { transactionCount: 0, virtualBytes: 0 };
   for (const match of html.matchAll(/<([a-z][a-z0-9-]*)\b([^>]*\bid="([^"]+)"[^>]*)>/g)) {
     assert.equal(elements.has(match[3]), false, 'Shipped element IDs must be unique.');
@@ -65,14 +71,34 @@ function fixture({ connected = true, serverHook, candidate = { transactionCount:
     elements.set(match[3], element);
   }
   const doc = new EventTarget(), win = new EventTarget(); doc.hidden = false; doc.body = new Element('body');
+  doc.documentElement = { dataset: homeAssistant ? { keeperHost: 'home-assistant' } : {} };
   doc.getElementById = id => { assert.ok(elements.has(id), 'Controller requested a missing shipped ID: ' + id); return elements.get(id); };
+  doc.createElement = tag => {
+    assert.equal(tag, 'a');
+    const link = new Element(tag);
+    link.addEventListener('click', () => {
+      const blob = downloadUrls.get(link.href);
+      assert.ok(blob, 'The exported file comes from a generated local blob.');
+      downloads.push({ name: link.download, blob });
+    });
+    return link;
+  };
   // Wallet discovery is forbidden in this address-only UI fixture.
   Object.defineProperty(win, 'ethereum', { get() { assert.fail('Mining must not access an Ethereum wallet.'); } });
   const fetchImpl = async (url, options = {}) => {
-    assert.match(url, /^\.\/scrypt\/(status|mempool|check-address|job|submit)$/);
-    const path = url.slice('./scrypt/'.length), body = options.body ? JSON.parse(options.body) : undefined;
+    assert.match(url, /^\.\/(?:scrypt\/(?:status|mempool|check-address|job|submit)|addon-api\/mining-address)$/);
+    const path = url.split('/').at(-1), body = options.body ? JSON.parse(options.body) : undefined;
     const call = { url, path, body, options }; calls.push(call);
     if (hook) { const reply = hook(call); if (reply !== undefined) return reply; }
+    if (path === 'mining-address') {
+      assert.equal(homeAssistant, true, 'Only Home Assistant should use its signed-in reward profile.');
+      if (options.method === 'POST') {
+        assert.equal(body.network, nodeStatus.network);
+        linked.set(body.network, body.address);
+      } else if (options.method === 'DELETE') linked.delete(nodeStatus.network);
+      else assert.equal(options.method, 'GET');
+      return json({ network: nodeStatus.network, address: linked.get(nodeStatus.network) ?? null });
+    }
     if (path === 'status') return json(nodeStatus);
     if (path === 'mempool') return json({ network: nodeStatus.network, ...mempool });
     if (path === 'check-address') return json({ network: nodeStatus.network });
@@ -88,9 +114,21 @@ function fixture({ connected = true, serverHook, candidate = { transactionCount:
       network: job.network, transactionCount: job.transactionCount, feesAtoms: job.feesAtoms });
   };
   const mineScryptGpu = options => { const pending = deferred(); miners.push({ options, ...pending }); return pending.promise; };
-  const localStorage = { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) };
+  const localStorage = {
+    getItem(key) { storageReads.push(key); return storage.get(key) ?? null; },
+    setItem: (key, value) => storage.set(key, value),
+  };
   const context = vm.createContext({ document: doc, window: win, fetch: fetchImpl, mineScryptGpu,
     Uint8Array, AbortController, AbortSignal, DOMException, location: { hash }, localStorage,
+    Blob,
+    URL: {
+      createObjectURL(blob) { const href = 'blob:fixture/' + ++downloadSequence; downloadUrls.set(href, blob); return href; },
+      revokeObjectURL(href) { downloadUrls.delete(href); },
+    },
+    navigator: { clipboard: { async writeText(value) {
+      if (clipboardBlocked) throw Error('Clipboard access denied');
+      copied.push(value);
+    } } },
     KEEPER_VAULT_STORAGE, dvcAddressBookKey,
     localKeeperScope: () => localKeeperScope(localStorage),
     getDvcAddressBook: (scope, network) => getDvcAddressBook(scope, network, localStorage),
@@ -106,9 +144,10 @@ function fixture({ connected = true, serverHook, candidate = { transactionCount:
     assert.fail('Controller did not settle: ' + field('mining-status').textContent + '\n' + field('console').textContent);
   };
   return {
-    calls, miners, jobs, field, doc, win, until, settle,
+    calls, miners, jobs, field, doc, win, until, settle, copied, downloads, storageReads,
     repeatTimers: () => [...timers.values()].filter(timer => timer.ms === 2500).length,
     click: id => field(id).click(),
+    typeAddress(value) { field('address').value = value; field('address').fire('input'); },
     submit() { return field('mining-form').fire('submit'); },
     command(value) { field('command-input').value = value; return field('command-form').fire('submit'); },
     repeat(enabled) { field('keep-mining').checked = enabled; field('keep-mining').fire('change'); },
@@ -117,6 +156,7 @@ function fixture({ connected = true, serverHook, candidate = { transactionCount:
     pagehide() { win.dispatchEvent(new Event('pagehide')); },
     pageshow() { win.dispatchEvent(new Event('pageshow')); },
     hookServer(fn) { hook = fn; },
+    linked(network, address) { linked.set(network, address); },
     status(value) { nodeStatus = { ...nodeStatus, ...value }; nodeStatus.genesis = WALLET_NETWORKS[nodeStatus.network].genesis; },
     mempool(value) { mempool = value; },
     setStored(key, value) {
@@ -145,6 +185,57 @@ test('loading, checking the node and opting into Keep mining never start mining'
     f.repeat(true); f.click('refresh'); await f.settle(); await f.advance(10000);
     assert.equal(f.miners.length, 0); assert.deepEqual(f.calls.map(call => call.path), ['status', 'mempool', 'status', 'mempool']);
     assert.equal(f.field('mine').disabled, false); assert.equal(f.field('stop').disabled, true);
+  } finally { await f.cleanup(); }
+});
+
+test('the page gives a reload path and keeps actions disabled if its browser modules cannot load', () => {
+  assert.match(html, /id="network" role="status">Waiting for miner controls to load/);
+  assert.match(html, /id="miner-startup-help"[^>]*>[^<]+<a href="\.\/scrypt\.html">reload Mushroom Miner<\/a>/);
+  for (const id of ['mine', 'refresh', 'check-gpu', 'check-address', 'command-run']) {
+    assert.match(html, new RegExp(`<button id="${id}"[^>]* disabled>`));
+  }
+});
+
+test('an unanswered node status has a deadline, allows a fresh check and ignores a late reply', async () => {
+  const gate = deferred(), f = fixture({ serverHook: call => call.path === 'status' ? gate.promise : undefined });
+  try {
+    await f.until(() => f.calls.some(call => call.path === 'status'));
+    const initial = f.calls[0];
+    assert.equal(f.field('miner-startup-help').hidden, true);
+    assert.equal(f.field('network').textContent, 'Checking your node…');
+    f.typeAddress(ADDRESS);
+    await f.advance(11999);
+    assert.equal(f.field('refresh').disabled, true);
+    await f.advance(1);
+    assert.equal(initial.options.signal.aborted, true);
+    assert.match(f.field('network').textContent, /timed out.*Check node to retry/);
+    assert.equal(f.field('mine').disabled, true);
+    assert.equal(f.field('refresh').disabled, false);
+    assert.equal(f.field('address').value, ADDRESS);
+
+    f.status({ height: 17 }); f.hookServer(undefined);
+    f.click('refresh');
+    await f.until(() => f.field('network').textContent.includes('block 17'));
+    gate.resolve(json({ connected: true, network: 'regtest', height: 2, peers: 1 }));
+    await f.settle();
+    assert.match(f.field('network').textContent, /block 17/);
+    assert.equal(f.field('address').value, ADDRESS);
+    assert.equal(f.miners.length, 0);
+  } finally { gate.resolve(json({})); await f.cleanup(); }
+});
+
+test('an expired Home Assistant session shows a sign-in instruction for a non-JSON status response', async () => {
+  const f = fixture({ homeAssistant: true,
+    serverHook: call => ['status', 'mining-address'].includes(call.path)
+      ? new Response('<html>Unrelated sign-in page</html>', { status: 401, headers: { 'Content-Type': 'text/html' } })
+      : undefined });
+  try {
+    await f.ready(false);
+    await f.until(() => f.field('reward-profile').textContent.includes('Sign in'));
+    assert.match(f.field('network').textContent, /Sign in to Home Assistant and reopen Mushroom Miner/);
+    assert.doesNotMatch(f.field('console').textContent, /Unrelated sign-in page/);
+    assert.equal(f.field('save-address').disabled, true);
+    assert.equal(f.field('mine').disabled, true);
   } finally { await f.cleanup(); }
 });
 
@@ -336,6 +427,175 @@ test('removing the saved address in another tab cancels unfinished work and clea
     assert.equal(f.calls.some(call => call.path === 'submit'), false);
     assert.equal(f.jobs.length, 1);
   } finally { await f.cleanup(); }
+});
+
+test('copy and download use only a checked public address and the exact Windows network argument', async () => {
+  const f = fixture({ network: 'main' });
+  try {
+    await f.ready(false);
+    f.typeAddress(' ' + MAIN_ADDRESS + ' ');
+    f.click('copy-address');
+    await f.until(() => f.copied.length === 1 && !f.field('copy-windows-command').disabled);
+    assert.equal(f.copied[0], MAIN_ADDRESS);
+    const command = `.\\Mine-Doodleverse.cmd --network main --address ${MAIN_ADDRESS}`;
+    assert.equal(f.field('windows-command').value, command);
+    f.click('copy-windows-command');
+    await f.until(() => f.copied.length === 2 && !f.field('download-mining-address').disabled);
+    assert.equal(f.copied[1], command);
+    f.click('download-mining-address');
+    await f.until(() => f.downloads.length === 1);
+    assert.equal(f.downloads[0].name, 'Doodleverse-Mining-Address.json');
+    assert.deepEqual(JSON.parse(await f.downloads[0].blob.text()),
+      { format: 'doodleverse-mining-address-v1', network: 'main', address: MAIN_ADDRESS });
+    const checks = f.calls.filter(call => call.path === 'check-address');
+    assert.equal(checks.length, 1, 'Repeated copies use the same checked address and network.');
+    assert.equal(checks[0].options.headers['X-Keeper-Request'], '1');
+    assert.deepEqual(checks[0].body, { address: MAIN_ADDRESS });
+    f.typeAddress(MAIN_ADDRESS + '; get-help');
+    assert.equal(f.field('windows-command').value, '');
+    assert.equal(f.click('copy-address'), false);
+    assert.equal(f.click('copy-windows-command'), false);
+    assert.equal(f.click('download-mining-address'), false);
+    assert.equal(f.calls.some(call => call.path === 'mining-address'), false);
+    assert.equal(f.miners.length, 0);
+  } finally { await f.cleanup(); }
+});
+
+test('clipboard denial selects the exact verified value and a network mismatch leaves no command', async () => {
+  const f = fixture({ clipboardBlocked: true });
+  try {
+    await f.ready(false);
+    f.typeAddress(ADDRESS);
+    f.click('copy-windows-command');
+    await f.until(() => f.field('windows-command').focused);
+    assert.equal(f.field('windows-command').selection, `.\\Mine-Doodleverse.cmd --network regtest --address ${ADDRESS}`);
+    assert.match(f.field('address-status').textContent, /Press Ctrl\+C/);
+    f.typeAddress(OTHER_ADDRESS);
+    f.hookServer(call => call.path === 'check-address' ? json({ network: 'main' }) : undefined);
+    f.click('copy-windows-command');
+    await f.until(() => f.field('address-status').textContent.includes('network changed'));
+    assert.equal(f.field('windows-command').value, '');
+    assert.equal(f.copied.length, 0);
+    assert.equal(f.downloads.length, 0);
+    assert.equal(f.miners.length, 0);
+  } finally { await f.cleanup(); }
+});
+
+test('Home Assistant loads and copies the signed-in reward address with Core offline, without reading a local vault', async () => {
+  const vault = await disposableVault('other-browser-account');
+  const wallet = await encryptWallet(walletSeed, 'regtest', PASSWORD);
+  const storage = new Map([[VAULT, vault.backup], [preference('regtest', vault.salt), OTHER_ADDRESS],
+    [NATIVE_WALLET + 'regtest', JSON.stringify(wallet)]]);
+  const f = fixture({ homeAssistant: true, storage, savedAddress: ADDRESS, connected: false });
+  try {
+    await f.ready(false);
+    await f.until(() => f.field('address').value === ADDRESS);
+    assert.equal(f.field('link-help').hidden, false);
+    assert.match(f.field('reward-profile').textContent, /Saved for your Home Assistant sign-in/);
+    assert.equal(f.field('mine').disabled, true);
+    assert.equal(f.storageReads.includes(VAULT), false);
+    assert.equal(f.storageReads.some(key => key.startsWith(NATIVE_WALLET)), false);
+    f.click('copy-address');
+    await f.until(() => f.copied.length === 1);
+    assert.deepEqual(f.copied, [ADDRESS]);
+    const [get] = f.calls.filter(call => call.path === 'mining-address');
+    assert.equal(get.options.cache, 'no-store');
+    assert.equal(get.options.credentials, 'same-origin');
+    assert.equal(get.options.method, 'GET');
+    assert.equal(get.body, undefined);
+    assert.equal(f.miners.length, 0);
+  } finally { await f.cleanup(); }
+});
+
+test('a delayed Home Assistant default leaves edits alone and an explicit browser wallet choice requires Save', async () => {
+  const gate = deferred(), wallet = await encryptWallet(walletSeed, 'regtest', PASSWORD);
+  const storage = new Map([[NATIVE_WALLET + 'regtest', JSON.stringify(wallet)]]);
+  const f = fixture({ homeAssistant: true, savedAddress: ADDRESS, storage,
+    serverHook: call => call.path === 'mining-address' ? gate.promise : undefined });
+  try {
+    await f.ready(false);
+    f.typeAddress(OTHER_ADDRESS);
+    f.typeAddress('');
+    gate.resolve(json({ network: 'regtest', address: ADDRESS }));
+    await f.until(() => !f.field('use-linked-address').hidden);
+    assert.equal(f.field('address').value, '');
+    f.click('use-linked-address');
+    assert.equal(f.field('address').value, ADDRESS);
+    assert.equal(f.field('use-wallet-address').hidden, false);
+    f.hookServer(undefined);
+    f.click('use-wallet-address');
+    await f.until(() => f.field('address-status').textContent.includes('verified'));
+    assert.equal(f.field('address').value, wallet.address);
+    assert.equal(f.calls.filter(call => call.path === 'mining-address').length, 1);
+    assert.equal(f.calls.some(call => call.path === 'job'), false);
+    f.click('save-address');
+    await f.until(() => f.field('address-status').textContent.includes('saved for your Home Assistant'));
+    const post = f.calls.find(call => call.path === 'mining-address' && call.options.method === 'POST');
+    assert.deepEqual(post.body, { network: 'regtest', address: wallet.address });
+    assert.equal(post.options.headers['X-Keeper-Request'], '1');
+    assert.equal(storage.size, 1);
+    f.click('unlink-address');
+    await f.until(() => f.field('unlink-address').hidden);
+    const remove = f.calls.find(call => call.path === 'mining-address' && call.options.method === 'DELETE');
+    assert.equal(remove.options.headers['X-Keeper-Request'], '1');
+    assert.equal(remove.body, undefined);
+    assert.equal(f.field('address').value, '');
+    assert.equal(f.field('windows-command').value, '');
+    assert.equal(f.miners.length, 0);
+  } finally { gate.resolve(json({})); await f.cleanup(); }
+});
+
+test('a Home Assistant save response never replaces a newer edit or lets it silently use the saved address', async () => {
+  const gate = deferred(), f = fixture({ homeAssistant: true, savedAddress: ADDRESS,
+    serverHook: call => call.path === 'mining-address' && call.options.method === 'POST' ? gate.promise : undefined });
+  try {
+    await f.ready(false);
+    await f.until(() => f.field('address').value === ADDRESS);
+    f.typeAddress(OTHER_ADDRESS);
+    f.click('save-address');
+    await f.until(() => f.calls.some(call => call.path === 'mining-address' && call.options.method === 'POST'));
+    f.typeAddress('');
+    gate.resolve(json({ network: 'regtest', address: OTHER_ADDRESS }));
+    await f.until(() => !f.field('save-address').disabled);
+    assert.equal(f.field('address').value, '');
+    assert.equal(f.field('windows-command').value, '');
+    assert.equal(f.field('use-linked-address').hidden, false);
+    f.click('use-linked-address');
+    assert.equal(f.field('address').value, OTHER_ADDRESS);
+    assert.equal(f.miners.length, 0);
+  } finally { gate.resolve(json({})); await f.cleanup(); }
+});
+
+test('a stale Home Assistant read does not survive navigation, authorization failure, or a network change', async () => {
+  const gate = deferred();
+  const f = fixture({ homeAssistant: true, savedAddress: ADDRESS });
+  try {
+    await f.ready(false);
+    await f.until(() => f.field('address').value === ADDRESS);
+    f.hookServer(call => call.path === 'mining-address' ? gate.promise : undefined);
+    f.hide(); f.show();
+    const oldRead = f.calls.filter(call => call.path === 'mining-address').at(-1);
+    assert.equal(oldRead.options.signal.aborted, false);
+    f.pagehide();
+    assert.equal(oldRead.options.signal.aborted, true);
+    assert.equal(f.field('address').value, '');
+    f.hookServer(call => call.path === 'mining-address' ? json({ error: 'Different user' }, 401) : undefined);
+    f.pageshow();
+    await f.until(() => f.field('reward-profile').textContent.includes('Sign in'));
+    gate.resolve(json({ network: 'regtest', address: ADDRESS }));
+    await f.settle();
+    assert.equal(f.field('address').value, '');
+    assert.equal(f.field('save-address').disabled, true);
+    assert.equal(f.field('use-linked-address').hidden, true);
+    assert.equal(f.field('windows-command').value, '');
+    f.status({ network: 'main' });
+    f.linked('main', MAIN_ADDRESS);
+    f.hookServer(undefined);
+    f.click('refresh');
+    await f.until(() => f.field('address').value === MAIN_ADDRESS);
+    assert.match(f.field('windows-command').value, /--network main --address/);
+    assert.equal(f.miners.length, 0);
+  } finally { gate.resolve(json({})); await f.cleanup(); }
 });
 
 test('an address-only job leads to an id-and-nonce-only submission with no wallet access', async () => {

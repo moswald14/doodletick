@@ -2,20 +2,28 @@
 import { mineScryptGpu } from './dvc-scrypt-miner.mjs';
 import { KEEPER_VAULT_STORAGE, localKeeperScope, dvcAddressBookKey, getDvcAddressBook, saveDvcRewardAddress } from './dvc-account-addresses.mjs';
 const $ = id => document.getElementById(id);
+const homeAssistant = document.documentElement.dataset.keeperHost === 'home-assistant';
 let connected = false, controller = null, checkingNode = false, checkingAddress = false, count = 0, nodeStatus = null;
 let mempoolTimer = null, mempoolRequest = null, activePage = true;
 let rewardVault = null, rewardNetwork = null, savedReward = null, rewardRevision = 0, miningReward = false;
+let rewardSource = null, verifiedReward = null;
+let linkedReward = null, linkedState = 'checking', linkedRequest = null;
 const MEMPOOL_POLL_MS = 12000;
+const REQUEST_TIMEOUT_MS = 12000;
 const lines = [];
 const COMMANDS = new Set(['help', 'status', 'check node', 'check gpu', 'mine', 'stop', 'keep on', 'keep off', 'intensity eco', 'intensity balanced', 'clear']);
 const RECEIVING_ADDRESS = /^[1-9A-HJ-NP-Za-km-z]{26,35}$/;
 const PAPER_KEY = /^[1-9A-HJ-NP-Za-km-z]{51,52}$/;
 const NETWORK_NAMES = { main: 'Doodleverse main network', test: 'Doodleverse testnet', regtest: 'local Doodleverse test network' };
+const isRewardNetwork = network => typeof network === 'string' && Object.hasOwn(NETWORK_NAMES, network);
 const WALLET_PREFIX = 'doodleverse.native-wallet.v1.';
 // Wallet links transfer a public receiving address only. They never start work.
 if (typeof location !== 'undefined') {
   const match = location.hash.match(/^#address=([1-9A-HJ-NP-Za-km-z]{26,35})$/);
-  if (match) $('address').value = match[1];
+  if (match) {
+    $('address').value = match[1];
+    rewardSource = 'manual';
+  }
 }
 const coinName = () => nodeStatus?.network === 'main' ? 'DVC' : 'test DVC';
 function transactionSummary({ transactionCount, feesAtoms }) {
@@ -49,6 +57,15 @@ function nativeWalletAddress() {
   return null;
 }
 function syncRewardContext(network = rewardNetwork) {
+  if (homeAssistant) {
+    if (network === rewardNetwork) return false;
+    const previousNetwork = rewardNetwork;
+    rewardNetwork = network;
+    resetLinkedReward(!!previousNetwork);
+    if (previousNetwork) showAddressStatus('Doodleverse network changed. Review the reward address.');
+    controls();
+    return true;
+  }
   const vault = localKeeperScope(), previousNetwork = rewardNetwork;
   const { rewardAddress } = getDvcAddressBook(vault, network);
   const contextChanged = vault !== rewardVault || network !== previousNetwork;
@@ -61,6 +78,7 @@ function syncRewardContext(network = rewardNetwork) {
   rewardNetwork = network;
   if (contextChanged || selectionChanged) {
     rewardRevision++;
+    verifiedReward = null;
     if (loadSaved) input.value = savedReward ?? '';
     const message = contextChanged ? 'Keeper vault or network changed. Review the reward address.' : 'Saved reward address changed. Review the reward address.';
     if (miningReward) stop(message);
@@ -69,20 +87,117 @@ function syncRewardContext(network = rewardNetwork) {
   controls();
   return contextChanged || selectionChanged;
 }
+function selectLinkedReward(address) {
+  const input = $('address'), value = address ?? '';
+  if (input.value !== value) {
+    rewardRevision++;
+    input.value = value;
+    if (miningReward) stop('Saved reward address changed. Review the address before mining again.');
+    showAddressStatus('');
+  }
+  rewardSource = address ? 'linked' : null;
+  verifiedReward = address ? { network: rewardNetwork, address } : null;
+}
+function resetLinkedReward(clearField = false) {
+  linkedRequest?.abort();
+  linkedRequest = null;
+  linkedReward = null;
+  linkedState = 'checking';
+  rewardRevision++;
+  verifiedReward = null;
+  if (clearField || rewardSource === 'linked') selectLinkedReward(null);
+  showAddressStatus('');
+}
+async function linkedRewardApi(method, body, signal) {
+  const headers = method === 'GET' ? {} : { 'X-Keeper-Request': '1' };
+  if (body) headers['Content-Type'] = 'application/json';
+  const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+  const response = await fetch('./addon-api/mining-address', {
+    method, headers, ...(body ? { body: JSON.stringify(body) } : {}),
+    cache: 'no-store', credentials: 'same-origin', redirect: 'error',
+    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+  });
+  if (!response.ok) throw Object.assign(Error('The saved Home Assistant reward address is unavailable.'), { status: response.status });
+  const result = await response.json();
+  if (!result || !isRewardNetwork(result.network) ||
+      !(result.address === null || (typeof result.address === 'string' && result.address === result.address.trim() && RECEIVING_ADDRESS.test(result.address)))) {
+    throw Error('Home Assistant returned an invalid reward address.');
+  }
+  return result;
+}
+function markLinkedUnavailable(error) {
+  resetLinkedReward();
+  linkedState = [401, 403].includes(error.status) ? 'sign-in' : 'unavailable';
+}
+async function loadLinkedReward() {
+  if (!homeAssistant || !activePage || document.hidden || checkingNode || checkingAddress || linkedRequest) return;
+  const current = new AbortController(), revision = rewardRevision;
+  linkedRequest = current;
+  controls();
+  try {
+    const result = await linkedRewardApi('GET', undefined, current.signal);
+    if (linkedRequest !== current) return;
+    if (rewardNetwork && result.network !== rewardNetwork) throw Error('The saved address belongs to another network.');
+    rewardNetwork = result.network;
+    linkedReward = result.address;
+    linkedState = 'ready';
+    const input = $('address');
+    if (rewardRevision === revision && (rewardSource === 'linked' || (!rewardSource && !input.value.trim()))) {
+      selectLinkedReward(linkedReward);
+    }
+  } catch (error) {
+    if (linkedRequest === current) markLinkedUnavailable(error);
+  } finally {
+    if (linkedRequest === current) linkedRequest = null;
+    controls();
+  }
+}
 function log(kind, message) {
   const text = String(message).replace(/[\u0000-\u0008\u000b-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g, '').slice(0, 1024);
   lines.push(`${new Date().toLocaleTimeString()} ${kind} ${text}`);
   if (lines.length > 80) lines.shift();
   $('console').textContent = lines.join('\n'); $('console').scrollTop = $('console').scrollHeight;
 }
+function matchingVerification(address) {
+  return verifiedReward?.address === address && (!rewardNetwork || verifiedReward.network === rewardNetwork) ? verifiedReward : null;
+}
+const windowsCommand = ({ network, address }) => `.\\Mine-Doodleverse.cmd --network ${network} --address ${address}`;
+function canSaveReward() {
+  return homeAssistant ? linkedState === 'ready' : connected && !!dvcAddressBookKey(rewardVault, rewardNetwork);
+}
 function controls() {
-  $('mine').disabled = !!controller || checkingAddress || !connected;
-  $('check-address').disabled = !!controller || checkingAddress;
-  const scoped = !!dvcAddressBookKey(rewardVault, rewardNetwork), address = $('address').value.trim(), wallet = $('use-wallet-address');
-  $('save-address').disabled = !!controller || checkingAddress || !connected || !scoped;
-  wallet.hidden = !nativeWalletAddress();
-  wallet.disabled = !!controller || checkingAddress;
-  if (scoped) {
+  const busy = !!controller || checkingAddress, address = $('address').value.trim();
+  $('mine').disabled = busy || checkingNode || !connected;
+  $('check-address').disabled = busy || checkingNode;
+  const scoped = !!dvcAddressBookKey(rewardVault, rewardNetwork), wallet = $('use-wallet-address');
+  const availableLink = homeAssistant && linkedState === 'ready';
+  const verification = matchingVerification(address);
+  $('save-address').disabled = busy || checkingNode || !canSaveReward();
+  $('save-address').textContent = homeAssistant ? 'Save to Home Assistant' : 'Save address';
+  $('link-help').hidden = !homeAssistant;
+  $('unlink-address').hidden = !availableLink || !linkedReward;
+  $('use-linked-address').hidden = !availableLink || !linkedReward || address === linkedReward;
+  $('unlink-address').disabled = $('use-linked-address').disabled = busy || checkingNode;
+  wallet.hidden = (homeAssistant && !availableLink) || !nativeWalletAddress();
+  wallet.disabled = busy || checkingNode;
+  for (const id of ['copy-address', 'copy-windows-command', 'download-mining-address']) {
+    $(id).disabled = busy || checkingNode || !RECEIVING_ADDRESS.test(address);
+  }
+  $('windows-command').value = verification ? windowsCommand(verification) : '';
+  if (homeAssistant) {
+    const networkName = NETWORK_NAMES[rewardNetwork];
+    if (availableLink) {
+      const label = address && address === linkedReward ? 'Saved for your Home Assistant sign-in' :
+        address ? 'Address for this visit' : 'No selected reward address';
+      $('reward-profile').textContent = `${label} · ${networkName}`;
+    } else {
+      $('reward-profile').textContent = {
+        checking: 'Checking your Home Assistant sign-in…',
+        'sign-in': 'Sign in to Home Assistant to load your saved address.',
+        unavailable: 'Saved address unavailable. Use Check node to try again.',
+      }[linkedState];
+    }
+  } else if (scoped) {
     const label = !address ? 'This Keeper vault' : address === savedReward ? 'Saved for this Keeper vault' : 'Unsaved address';
     $('reward-profile').textContent = `${label} · ${NETWORK_NAMES[rewardNetwork]}`;
   } else {
@@ -90,13 +205,22 @@ function controls() {
   }
   $('stop').disabled = !controller;
   for (const id of ['address', 'intensity', 'check-gpu', 'refresh']) $(id).disabled = !!controller;
-  $('refresh').disabled = !!controller || checkingNode;
+  $('refresh').disabled = busy || checkingNode;
   document.body.classList.toggle('mining', !!controller);
 }
 async function api(path, body, signal) {
-  const response = await fetch('./scrypt/' + path, { method: body ? 'POST' : 'GET', headers: body ? { 'Content-Type': 'application/json', 'X-Keeper-Request': '1' } : {}, ...(body ? { body: JSON.stringify(body) } : {}), cache: 'no-store', signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(12000)]) : AbortSignal.timeout(12000) });
-  const result = await response.json();
-  if (!response.ok) throw Object.assign(Error(result.error || 'Node connection failed.'), { status: response.status });
+  const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+  const response = await fetch('./scrypt/' + path, { method: body ? 'POST' : 'GET', headers: body ? { 'Content-Type': 'application/json', 'X-Keeper-Request': '1' } : {}, ...(body ? { body: JSON.stringify(body) } : {}), cache: 'no-store', signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
+  let result;
+  try { result = await response.json(); }
+  catch (error) {
+    if (error.name === 'TimeoutError' || error.name === 'AbortError') throw error;
+    throw Object.assign(Error('Keeper returned an unreadable response.'), { status: response.status });
+  }
+  if (!response.ok) {
+    const message = typeof result?.error === 'string' && result.error ? result.error : 'Node connection failed.';
+    throw Object.assign(Error(message), { status: response.status });
+  }
   return result;
 }
 function pauseMempool() {
@@ -132,20 +256,44 @@ async function refreshMempool() {
   mempoolTimer = setTimeout(refreshMempool, MEMPOOL_POLL_MS);
 }
 async function refresh() {
-  if (controller || checkingNode) return;
+  if (controller || checkingNode || checkingAddress) return;
+  if (homeAssistant) resetLinkedReward();
+  else verifiedReward = null;
   checkingNode = true; controls();
+  $('network').textContent = 'Checking your node…';
   pauseMempool();
+  const request = new AbortController();
+  let timer;
   try {
-    const status = await api('status'); connected = status.connected && Object.hasOwn(NETWORK_NAMES, status.network); nodeStatus = status;
-    syncRewardContext(connected ? status.network : rewardNetwork);
+    const deadline = new Promise((resolve, reject) => {
+      timer = setTimeout(() => {
+        const error = new DOMException('Node status check timed out.', 'TimeoutError');
+        reject(error);
+        request.abort(error);
+      }, REQUEST_TIMEOUT_MS);
+    });
+    const status = await Promise.race([api('status', undefined, request.signal), deadline]);
+    if (typeof status?.connected !== 'boolean') throw Error('Keeper returned invalid node status.');
+    const configuredNetwork = isRewardNetwork(status.network) ? status.network : null;
+    connected = status.connected && !!configuredNetwork;
+    nodeStatus = status;
+    if (configuredNetwork && (connected || homeAssistant)) syncRewardContext(configuredNetwork);
     showNode();
-    if (!connected) $('network').textContent = status.message;
-    log('GODDIT', connected ? 'Pinned Doodleverse node connected.' : status.message);
+    const disconnected = typeof status.message === 'string' && status.message ? status.message : 'Keeper could not verify its Doodleverse node.';
+    if (!connected) $('network').textContent = disconnected;
+    log('GODDIT', connected ? 'Pinned Doodleverse node connected.' : disconnected);
   } catch (error) {
     connected = false; nodeStatus = null; showNode();
-    $('network').textContent = error.message; log('ERROR', error.message);
+    let message = error.status ? error.message : 'Keeper did not return node status.';
+    if (error.name === 'TimeoutError') message = 'The node status check timed out.';
+    if (homeAssistant && [401, 403].includes(error.status)) message = 'Sign in to Home Assistant and reopen Mushroom Miner.';
+    else message += ' Use Check node to retry.';
+    $('network').textContent = message; log('ERROR', message);
+  } finally {
+    clearTimeout(timer);
+    checkingNode = false; controls();
   }
-  checkingNode = false; controls();
+  void loadLinkedReward();
   void refreshMempool();
 }
 function showAddressStatus(message, invalid = false) {
@@ -167,32 +315,109 @@ function readAddress() {
   }
   return address;
 }
-async function checkAddress(save = false) {
-  if (controller || checkingAddress) return;
+const sameReward = (revision, address) => activePage && !document.hidden &&
+  rewardRevision === revision && $('address').value.trim() === address;
+async function copyRewardText(field, value, label, revision, address) {
+  try {
+    await navigator.clipboard.writeText(value);
+    if (sameReward(revision, address)) showAddressStatus(label + ' copied.');
+  } catch {
+    if (!sameReward(revision, address)) return;
+    field.focus();
+    field.select();
+    showAddressStatus(label + ' selected. Press Ctrl+C to copy it.');
+  }
+}
+function downloadReward({ network, address }) {
+  const record = { format: 'doodleverse-mining-address-v1', network, address };
+  const blob = new Blob([JSON.stringify(record, null, 2) + '\n'], { type: 'application/json' });
+  const link = document.createElement('a'), url = URL.createObjectURL(blob);
+  link.href = url;
+  link.download = 'Doodleverse-Mining-Address.json';
+  try { link.click(); } finally { setTimeout(() => URL.revokeObjectURL(url), 1000); }
+}
+async function checkAddress(action = 'check') {
+  if (controller || checkingNode || checkingAddress || !activePage || document.hidden) return;
   if (syncRewardContext()) return;
-  if (save && (!connected || !dvcAddressBookKey(rewardVault, rewardNetwork))) return;
+  if (action === 'save' && !canSaveReward()) return;
   const address = readAddress();
   if (!address) return;
   const revision = rewardRevision;
+  if (action === 'check') verifiedReward = null;
   checkingAddress = true; controls();
-  showAddressStatus('Checking receiving address…');
   try {
-    const { network } = await api('check-address', { address });
-    if (syncRewardContext() || rewardRevision !== revision || $('address').value.trim() !== address) return;
-    if (!Object.hasOwn(NETWORK_NAMES, network) || (rewardNetwork && network !== rewardNetwork)) throw Error('The node network changed. Check the node and review the reward address.');
-    if (save) {
-      savedReward = saveDvcRewardAddress(rewardVault, network, address).rewardAddress;
+    let verification = action === 'check' ? null : matchingVerification(address);
+    if (!verification) {
+      showAddressStatus('Checking receiving address…');
+      const { network } = await api('check-address', { address });
+      if (syncRewardContext() || !sameReward(revision, address)) return;
+      if (!isRewardNetwork(network) || (rewardNetwork && network !== rewardNetwork)) throw Error('The node network changed. Check the node and review the reward address.');
+      verification = { network, address };
     }
-    showAddressStatus(save ? 'Reward address saved for this Keeper vault and network.' : `Receiving address verified for the ${NETWORK_NAMES[network]}.`);
+    verifiedReward = verification;
+    controls();
+    const { network } = verification;
+    if (action === 'copy-address') return await copyRewardText($('address'), address, 'Public reward address', revision, address);
+    if (action === 'copy-command') return await copyRewardText($('windows-command'), windowsCommand(verification), 'Windows command', revision, address);
+    if (action === 'download') {
+      downloadReward(verification);
+      showAddressStatus('Public mining address download prepared.');
+      return;
+    }
+    if (action === 'save') {
+      if (homeAssistant) {
+        const saved = await linkedRewardApi('POST', { network, address });
+        if (!activePage || document.hidden || linkedState !== 'ready' || rewardNetwork !== network) return;
+        if (saved.network !== network || saved.address !== address) throw Error('The saved address could not be confirmed. Use Check node to try again.');
+        linkedReward = saved.address;
+        if (sameReward(revision, address)) {
+          selectLinkedReward(address);
+          showAddressStatus('Reward address saved for your Home Assistant sign-in on this network.');
+        }
+      } else {
+        savedReward = saveDvcRewardAddress(rewardVault, network, address).rewardAddress;
+        showAddressStatus('Reward address saved for this Keeper vault and network.');
+      }
+      return;
+    }
+    showAddressStatus(`Receiving address verified for the ${NETWORK_NAMES[network]}.`);
   } catch (error) {
-    if (!syncRewardContext() && rewardRevision === revision && $('address').value.trim() === address) showAddressStatus(error.message, error.status === 400);
+    if (!syncRewardContext() && sameReward(revision, address)) {
+      if (homeAssistant && [401, 403].includes(error.status)) markLinkedUnavailable(error);
+      showAddressStatus(error.message, error.status === 400);
+    }
   } finally {
     checkingAddress = false; controls();
+    if (linkedState === 'checking') void loadLinkedReward();
+  }
+}
+async function unlinkReward() {
+  if (!homeAssistant || linkedState !== 'ready' || !linkedReward || controller || checkingNode ||
+      checkingAddress || !activePage || document.hidden) return;
+  const network = rewardNetwork;
+  checkingAddress = true; controls();
+  try {
+    const removed = await linkedRewardApi('DELETE');
+    if (!activePage || document.hidden || linkedState !== 'ready' || rewardNetwork !== network) return;
+    if (removed.network !== network || removed.address !== null) throw Error('The unlink could not be confirmed. Use Check node to try again.');
+    linkedReward = null;
+    if (rewardSource === 'linked') selectLinkedReward(null);
+    showAddressStatus('Saved reward address unlinked from your Home Assistant sign-in.');
+  } catch (error) {
+    if (activePage && !document.hidden && rewardNetwork === network) {
+      if ([401, 403].includes(error.status)) markLinkedUnavailable(error);
+      showAddressStatus(error.message);
+    }
+  } finally {
+    checkingAddress = false; controls();
+    if (linkedState === 'checking') void loadLinkedReward();
   }
 }
 function stop(reason = 'Stopped by you.') { controller?.abort(); $('mining-status').textContent = reason; log('GITTIT', reason); }
 function rewardEdited() {
   rewardRevision++;
+  rewardSource = 'manual';
+  verifiedReward = null;
   if (miningReward) stop('Reward address changed. Review it before mining again.');
   showAddressStatus('');
   controls();
@@ -205,9 +430,18 @@ function setKeepMining(enabled) {
 $('stop').addEventListener('click', () => stop());
 $('refresh').addEventListener('click', refresh);
 $('check-address').addEventListener('click', () => checkAddress());
-$('save-address').addEventListener('click', () => checkAddress(true));
+$('save-address').addEventListener('click', () => checkAddress('save'));
+$('copy-address').addEventListener('click', () => checkAddress('copy-address'));
+$('copy-windows-command').addEventListener('click', () => checkAddress('copy-command'));
+$('download-mining-address').addEventListener('click', () => checkAddress('download'));
+$('unlink-address').addEventListener('click', unlinkReward);
+$('use-linked-address').addEventListener('click', () => {
+  if (!homeAssistant || linkedState !== 'ready' || !linkedReward || controller || checkingNode || checkingAddress) return;
+  selectLinkedReward(linkedReward);
+  controls();
+});
 $('use-wallet-address').addEventListener('click', () => {
-  if (controller || checkingAddress || syncRewardContext()) return;
+  if (controller || checkingNode || checkingAddress || (homeAssistant && linkedState !== 'ready') || syncRewardContext()) return;
   const address = nativeWalletAddress();
   if (address) {
     $('address').value = address;
@@ -224,9 +458,11 @@ $('keep-mining').addEventListener('change', () => setKeepMining($('keep-mining')
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
     pauseMempool();
+    if (homeAssistant) { resetLinkedReward(); controls(); }
     if (controller) stop('Tab hidden. Press MINE NOW to resume.');
   } else {
     syncRewardContext();
+    void loadLinkedReward();
     void refreshMempool();
   }
 });
@@ -234,11 +470,13 @@ window.addEventListener('pagehide', () => {
   activePage = false;
   pauseMempool();
   controller?.abort();
+  if (homeAssistant) { resetLinkedReward(true); controls(); }
 });
 window.addEventListener('pageshow', () => {
   if (activePage) return;
   activePage = true;
   syncRewardContext();
+  void loadLinkedReward();
   void refreshMempool();
 });
 const delay = (signal, ms) => new Promise((resolve, reject) => {
@@ -248,7 +486,7 @@ const delay = (signal, ms) => new Promise((resolve, reject) => {
   signal.addEventListener('abort', abort, { once: true });
 });
 async function run(checkOnly) {
-  if (controller || document.hidden || (!checkOnly && (checkingAddress || !connected))) return;
+  if (controller || !activePage || document.hidden || (!checkOnly && (checkingNode || checkingAddress || !connected))) return;
   if (!checkOnly && syncRewardContext()) return;
   const address = checkOnly ? null : readAddress(), intensity = $('intensity').value;
   if (!checkOnly && !address) {
@@ -340,4 +578,6 @@ function submitCommand() {
 }
 $('command-form').addEventListener('submit', event => { event.preventDefault(); submitCommand(); });
 syncRewardContext();
+$('miner-startup-help').hidden = true;
+$('command-input').disabled = $('command-run').disabled = false;
 refresh();

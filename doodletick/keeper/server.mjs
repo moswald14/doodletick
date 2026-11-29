@@ -99,7 +99,13 @@ export async function createKeeperServer({ dataDir = path.join(root, '.doodletic
   for(const file of ['mozcorp-ui.mjs','mozcorp-cloud.mjs','mozcorp-upgrades.mjs','mozcorp.css','creative-score-player.mjs'])allowedFiles.add(file);
   for (const file of ['shelfdefense.html', 'shelfdefense.css', 'shelfdefense-art.js', 'shelfdefense-waves.js', 'shelfdefense-audio.js', 'shelfdefense-game.js', 'shelfdefense-app.js', 'shelfdefense-wave-lab.js']) allowedFiles.add(file);
   for (const file of ['shelf-idle.html', 'shelf-idle.css', 'shelf-idle-card.js', 'shelf-idle-client.mjs', 'shelf-idle.mjs']) allowedFiles.add(file);
-  for (const file of ['scrypt.html', 'scrypt.css', 'scrypt-ui.mjs', 'dvc-scrypt-miner.mjs', 'scrypt-wallet.html', 'scrypt-wallet.css', 'scrypt-wallet-ui.mjs', 'scrypt-wallet-core.mjs', 'scrypt-wallet-crypto.mjs', 'scrypt-wallet-crypto-notices.txt', 'scrypt-paper-wallet.html']) allowedFiles.add(file);
+  for (const file of [
+    'scrypt.html', 'scrypt.css', 'scrypt-ui.mjs', 'dvc-scrypt-miner.mjs',
+    'dvc-account-addresses.mjs', 'dvc-account-total.mjs',
+    'scrypt-wallet.html', 'scrypt-wallet.css', 'scrypt-wallet-ui.mjs',
+    'scrypt-wallet-core.mjs', 'scrypt-wallet-crypto.mjs', 'scrypt-wallet-crypto-notices.txt',
+    'scrypt-paper-wallet.html',
+  ]) allowedFiles.add(file);
   const server = http.createServer(async (req, res) => {
     const address = server.address();
     const hostnames = [`127.0.0.1:${address.port}`, `localhost:${address.port}`];
@@ -122,7 +128,7 @@ export async function createKeeperServer({ dataDir = path.join(root, '.doodletic
       if (await handleDotlands(req,res,url)) return;
       if (await handleDvc(req, res, url)) return;
       if (await vpn.handleLocal(req, res, url)) return;
-      if (req.method === 'GET' && url.pathname === '/api/status') return send(200, { version: '0.19.5b', mode: 'local-witness', publicKey: identity.publicKey, fingerprint: identity.fingerprint, receipts: count, tick: tickAt(), nativeCoin: { available: !dvcUnavailable, error: dvcUnavailable ? 'DVC_STORAGE' : null } });
+      if (req.method === 'GET' && url.pathname === '/api/status') return send(200, { version: '0.19.6b', mode: 'local-witness', publicKey: identity.publicKey, fingerprint: identity.fingerprint, receipts: count, tick: tickAt(), nativeCoin: { available: !dvcUnavailable, error: dvcUnavailable ? 'DVC_STORAGE' : null } });
       if (req.method === 'GET' && url.pathname === '/api/time') {
         const receivedAt = Date.now(), nonce = url.searchParams.get('nonce');
         if (!validTimeNonce(nonce) || url.searchParams.getAll('nonce').length !== 1) return send(400, { error: 'A fresh clock challenge is required.' });

@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<html lang="en" data-keeper-host="home-assistant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Doodleverse — Scrypt mushroom miner</title><link rel="icon" href="./logo.svg" type="image/svg+xml">
 <link rel="stylesheet" href="./scrypt.css"><script type="module" src="./scrypt-ui.mjs"></script></head>
 <body><main><header><a href="./">← Doodle Tick</a><a href="./scrypt-wallet.html">Your wallet · Receive &amp; send</a><span class="tag" id="network-tag">DOODLEVERSE SCRYPT</span></header>
@@ -9,7 +9,8 @@
 <section class="panel"><div class="mining-panel-heading">
 <h2>GPU mining</h2>
 <a class="paper-wallet-download" href="./scrypt-paper-wallet.html" download="Doodleverse-Paper-Wallet.html">Paper wallet maker <span aria-hidden="true">↓</span></a>
-</div><p id="network" role="status">Checking your node…</p>
+</div><p id="network" role="status">Waiting for miner controls to load.</p>
+<p id="miner-startup-help" class="hint">If the controls stay disabled, <a href="./scrypt.html">reload Mushroom Miner</a> from a running Keeper.</p>
 <p id="node-readiness" class="hint" role="status" hidden>The node is syncing and needs a recent block before mining can start.</p>
 <section class="mempool" aria-labelledby="mempool-heading">
 <h3 id="mempool-heading">Node mempool</h3>
@@ -17,23 +18,40 @@
 </section>
 <form id="mining-form">
 <div class="reward-panel">
-<div class="reward-heading"><label for="address">Reward address</label><p class="hint" id="reward-profile">Checking local Keeper vault…</p></div>
-<input id="address" name="address" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="128" aria-describedby="reward-profile address-help address-status" placeholder="Public Doodleverse receiving address" required>
-<div class="reward-actions"><button id="use-wallet-address" type="button" hidden>Use native wallet address</button><button id="check-address" type="button">Check address</button><button id="save-address" type="button" disabled>Save address</button></div>
+<div class="reward-heading"><label for="address">Public mining reward address</label><p class="hint" id="reward-profile">Checking the network…</p></div>
+<div class="reward-input">
+<input id="address" name="address" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="128" aria-describedby="reward-profile address-help address-status" placeholder="Paste a DVC receiving address" required>
+<button id="copy-address" type="button" disabled>Copy address</button>
+</div>
+<div class="reward-actions">
+<button id="use-wallet-address" type="button" hidden>Use this browser’s wallet address</button>
+<button id="check-address" type="button" disabled>Check address</button><button id="save-address" type="button" disabled>Save address</button>
+<button id="use-linked-address" type="button" hidden>Use saved address</button><button id="unlink-address" type="button" hidden>Unlink saved address</button>
+</div>
 <p id="address-status" class="hint" role="status"></p>
 <p id="address-help" class="hint">Rewards go to this public address and mature after 30 confirmations. Keep private keys offline.</p>
+<p id="link-help" class="hint" hidden>Home Assistant recalls the address saved for your sign-in on this DVC network.</p>
+<div class="windows-command">
+<label for="windows-command">Windows PowerShell command</label>
+<div class="windows-command-field">
+<textarea id="windows-command" rows="2" readonly spellcheck="false" placeholder="Check an address to fill in the command." aria-describedby="windows-command-help"></textarea>
+<button id="copy-windows-command" type="button" disabled>Copy Windows command</button>
+</div>
+<div class="reward-actions"><button id="download-mining-address" type="button" disabled>Download mining address</button></div>
+<p id="windows-command-help" class="hint">Run the command from your Windows miner folder while Keeper is running. The download contains your public address and network.</p>
+</div>
 </div>
 <div class="settings"><div><label for="algorithm">Algorithm</label><select id="algorithm"><option value="scrypt">Scrypt 1024/1/1</option></select></div><div><label for="intensity">GPU intensity</label><select id="intensity"><option value="eco">Eco — 64 nonces per batch</option><option value="balanced">Balanced — 128 nonces per batch</option></select></div></div>
 <label class="toggle"><input type="checkbox" id="keep-mining" role="switch"><span>Keep mining and submit found blocks automatically</span></label>
 <p class="hint">Starts only when you press MINE NOW or run the mine command. Pauses when this tab is hidden; start again to resume. Scrypt is the chain’s fixed algorithm.</p>
-<div class="actions"><button id="mine" type="submit" disabled>MINE NOW</button><button id="stop" type="button" disabled>Stop</button><button id="check-gpu" type="button">Check GPU</button><button id="refresh" type="button">Check node</button></div></form>
+<div class="actions"><button id="mine" type="submit" disabled>MINE NOW</button><button id="stop" type="button" disabled>Stop</button><button id="check-gpu" type="button" disabled>Check GPU</button><button id="refresh" type="button" disabled>Check node</button></div></form>
 <p id="mining-status" role="status" aria-live="polite">Mining is stopped.</p><div class="readouts"><span><strong id="hashrate">0</strong> hashes / second</span><span><strong id="accepted">0</strong> blocks accepted this session</span></div></section>
 <details class="panel"><summary>Connect your own node</summary><p>The Windows miner and Home Assistant app include a Doodleverse node. Connect at least one peer on the same network before mining. The node’s control port stays on the computer; wallet keys stay in your browser.</p>
 <p>Home Assistant runs its bundled node when enabled in the app options. The portable Windows miner includes its own node. Both keep wallet signing in your browser.</p>
 <p><a href="https://github.com/moswald14/doodletick/tree/main/doodleverse-core" target="_blank" rel="noreferrer noopener">Node setup and source</a></p>
 <p>The previous DVC ledger remains separate. Ethereum, PEPE and Pepecoin addresses and balances do not transfer to this chain.</p></details>
 <details class="panel" open><summary>GITTIT::GODDIT — input, output and errors</summary>
-<form id="command-form" class="command-form"><label for="command-input">Command</label><div class="command-row"><input id="command-input" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="80" placeholder="Type help for commands" aria-describedby="command-help"><button id="command-run" type="submit">Run</button></div><p id="command-help" class="hint">Press Enter or Run to submit. Use the receiving-address field above for your address.</p></form>
+<form id="command-form" class="command-form"><label for="command-input">Command</label><div class="command-row"><input id="command-input" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="80" placeholder="Type help for commands" aria-describedby="command-help" disabled><button id="command-run" type="submit" disabled>Run</button></div><p id="command-help" class="hint">Press Enter or Run to submit. Use the receiving-address field above for your address.</p></form>
 <pre id="console" role="log" aria-label="Command input, output and errors" aria-live="polite" tabindex="0">Ready. No mining has started.</pre></details>
 <footer>21 million maximum supply · 1 million disclosed founder allocation · 20 million mineable.<br>Block one includes the pinned founder allocation alongside the ordinary miner reward. Rewards mature after 30 blocks.<br>Beta network; no guaranteed value or mining return.</footer>
 </main></body></html>

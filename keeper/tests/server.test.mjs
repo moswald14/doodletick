@@ -13,6 +13,12 @@ test('local server serves app, witnesses valid proofs, rejects spoofing, and ret
   try {
     const base = `http://127.0.0.1:${keeper.port}`;
     const page = await fetch(base); assert.equal(page.status, 200); assert.match(await page.text(), /Make a mark/); assert.match(page.headers.get('content-security-policy'), /frame-ancestors 'none'/);
+    // The vault and Mushroom Miner both need the address book before startup.
+    for (const module of ['dvc-account-addresses.mjs', 'dvc-account-total.mjs']) {
+      const asset = await fetch(base + '/' + module);
+      assert.equal(asset.status, 200, module);
+      assert.match(asset.headers.get('content-type'), /javascript/, module);
+    }
     assert.equal((await fetch(base + '/.doodletick/witness-key.json')).status, 404);
     const status = await (await fetch(base + '/api/status')).json(); assert.equal(status.mode, 'local-witness');
     const nonce = b64(new Uint8Array(16).fill(3));

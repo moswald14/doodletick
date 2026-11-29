@@ -38,11 +38,30 @@
 .mempool p { margin: 0; color: #dcafa0; font-size: 0.9rem; overflow-wrap: anywhere; }
 .reward-panel { background: #1a1315; border: 1px solid #754845; border-radius: 12px; padding: 1rem; }
 .reward-heading { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.25rem 1rem; margin-bottom: 0.75rem; }
-.reward-heading label { margin: 0; font-size: 1.11rem; }
+.reward-heading label { margin: 0; font-size: 1.18rem; }
 .reward-heading p { margin: 0; }
+.reward-input, .windows-command-field { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0.55rem; align-items: stretch; }
 #address { font-family: ui-monospace, Consolas, monospace; }
+#copy-address { background: #603732; border-color: #a46b60; font-weight: 650; }
 .reward-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.65rem; }
-.reward-actions button { min-height: 44px; padding: 0.55rem 0.8rem; }
-#address-help { margin-bottom: 0; }
+.reward-panel button { min-height: 44px; padding: 0.55rem 0.8rem; }
+.reward-panel .hint { margin-bottom: 0; }
 #address-status:empty { margin: 0; }
 #address[aria-invalid="true"] { border-color: #ff987f; }
+.windows-command { margin-top: 1rem; padding-top: 1rem; border-top: 1px solid #493034; }
+.windows-command label { margin-top: 0; }
+#windows-command {
+  min-width: 0;
+  padding: 0.65rem;
+  resize: vertical;
+  border: 1px solid #71504d;
+  border-radius: 8px;
+  background: #161112;
+  color: #fff1e8;
+  overflow-wrap: anywhere;
+  font: 0.88rem/1.5 ui-monospace, Consolas, monospace;
+}
+#windows-command:focus-visible { outline: 3px solid #ffc0a1; outline-offset: 4px; }
+@media (max-width: 540px) {
+  .reward-input, .windows-command-field { grid-template-columns: minmax(0, 1fr); }
+}

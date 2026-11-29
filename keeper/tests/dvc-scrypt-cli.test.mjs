@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseScryptCliArgs, runScryptCli } from '../../doodleverse-core/windows/mine-scrypt-cli.mjs';
+import { parseScryptCliArgs, runScryptCli, watchMinerInput } from '../../doodleverse-core/windows/mine-scrypt-cli.mjs';
 import { SCRYPT_NETWORKS } from '../dvc-scrypt-protocol.mjs';
 
 const address = 'nN4Sw2htFVUvZRxFEjazTvw849rJBkNxhz';
@@ -134,4 +134,28 @@ test('cancellation during submission allows a bounded confirmation without start
   } });
   assert.equal((await during.run()).height, 42);
   assert.deepEqual(during.calls.map(call => call.route), ['status', 'check-address', 'job', 'submit']);
+});
+
+test('the GUI stop pipe waits for EOF and normal cleanup cancels a pending input read', async () => {
+  const options = parseScryptCliArgs([...basicArgs, '--stop-on-stdin']);
+  assert.equal(options.stopOnStdin, true);
+  assert.equal(parseScryptCliArgs(['--benchmark', '--stop-on-stdin']).stopOnStdin, true);
+  assert.equal(parseScryptCliArgs(basicArgs).stopOnStdin, false);
+
+  const stop = new AbortController();
+  let input;
+  const close = watchMinerInput(new ReadableStream({ start(controller) { input = controller; } }), stop);
+  input.enqueue(new Uint8Array([1]));
+  assert.equal(stop.signal.aborted, false);
+  const aborted = new Promise(resolve => stop.signal.addEventListener('abort', resolve, { once: true }));
+  input.close();
+  await aborted;
+  await close();
+
+  const running = new AbortController();
+  let cancelled = false;
+  const closePending = watchMinerInput(new ReadableStream({ cancel() { cancelled = true; } }), running);
+  await closePending();
+  assert.equal(cancelled, true);
+  assert.equal(running.signal.aborted, false);
 });

@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { scryptSync } from 'node:crypto';
-import { DVC_SCRYPT_ALGORITHM, encodeScryptHeaderNonce, hashScryptHeader, scryptHashMeetsTarget, mineScryptGpu } from '../public/dvc-scrypt-miner.mjs';
+import { DVC_SCRYPT_ALGORITHM, createScryptGpuSession, encodeScryptHeaderNonce, hashScryptHeader, scryptHashMeetsTarget, mineScryptGpu } from '../public/dvc-scrypt-miner.mjs';
 
 const HEADER = Uint8Array.from({ length: 80 }, (_, i) => i), MAX_NONCE = 0xffffffff;
 const LOW = '0'.repeat(63) + '1', HIGH = 'f'.repeat(64), NONE = 0xffffffff;
@@ -39,6 +39,7 @@ function fixture(options = {}) {
         copyBufferToBuffer(source, sourceOffset, target, targetOffset, size) { command.copy = { source, sourceOffset, target, targetOffset, size }; }, finish: () => command };
     },
     queue: {
+      async onSubmittedWorkDone() { stats.queueWaits = (stats.queueWaits || 0) + 1; },
       writeBuffer(buffer, offset, input) { const bytes = ArrayBuffer.isView(input) ? new Uint8Array(input.buffer, input.byteOffset, input.byteLength) : new Uint8Array(input); new Uint8Array(buffer.bytes).set(bytes, offset); },
       submit(commands) {
         for (const command of commands) {
@@ -199,6 +200,34 @@ test('explicit command-line batches use the same validated GPU search with bound
   const f = fixture();
   for (const invalid of [0, 64, 1024, '512']) await assert.rejects(f.run({ cliBatchSize: invalid }), /command-line GPU batch size/);
   assert.equal(f.stats.adapters, 0);
+});
+
+test('a command-line mining session keeps one hardware device and validates every new header', async () => {
+  const f = fixture(), session = createScryptGpuSession(f.environment);
+  try {
+    for (const startNonce of [0, 17, 32]) {
+      const round = await session.mine({
+        header: HEADER, target: LOW, startNonce, maxCandidates: 1, cliBatchSize: 128,
+        onProgress: event => { f.stats.phase = event.phase; },
+      });
+      assert.equal(round.status, 'exhausted');
+      assert.equal(round.attempts, 1);
+    }
+    assert.deepEqual(f.work().map(row => row.nonce), [0, 17, 32]);
+    assert.equal(f.stats.dispatches.filter(row => row.phase === 'self-testing').length, 12);
+    assert.equal(f.stats.adapters, 1);
+    assert.equal(f.stats.devices, 1);
+    assert.equal(f.stats.queueWaits, 15);
+    assert.equal(f.stats.destroyed, 0);
+  } finally { session.close(); }
+  f.clean();
+});
+
+test('an opaque GPU readback failure reports the operation and phase before stopping', async () => {
+  const f = fixture({ map: async () => { throw new DOMException('validation error occurred', 'OperationError'); } });
+  await assert.rejects(f.run(), /Scrypt GPU readback failed while self-testing\. validation error occurred/);
+  assert.equal(f.work().length, 0);
+  f.clean();
 });
 
 test('default nonce comes from header and the final uint32 nonce is searched once without wrapping', async () => {

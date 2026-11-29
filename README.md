@@ -1,4 +1,6 @@
-# Doodle Tick · 0.19.5b
+# Doodle Tick · 0.19.6b
+
+**0.19.6b adds the Windows desktop miner and a Home Assistant mining address.** Open an encrypted DVC wallet backup to recover its public receiving address in the desktop miner. The Windows GUI and terminal miner use the same GPU engine, which now keeps a healthy GPU device open between jobs. In Home Assistant, Mushroom Miner can recall the public address you save under your existing sign-in.
 
 **0.19.5b brings native DVC balances and reward addresses together in Keeper.** Unlock your creator vault and open **Total DVC** to see the addresses tracked on your connected network and their spendable, immature and pending amounts. Manage multiple encrypted native wallets in this browser or run the [Windows GPU miner from a terminal](doodleverse-core/windows/COMMAND-LINE.md).
 

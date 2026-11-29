@@ -1,3 +1,9 @@
+# 0.19.6b — Mining address and Windows desktop miner
+
+- Save and recall a public receiving address under the current Home Assistant account and DVC network.
+- Copy the public address, copy a Windows miner command, or download a public address file from Mushroom Miner.
+- Keep the GPU ready between Windows mining jobs. Open a native wallet backup in the new Windows GUI to recover its public address.
+
 # 0.19.5b — Doodleverse account balances and mining
 
 - View a Keeper account’s tracked DVC total and per-address amounts, including immature rewards and pending transactions.

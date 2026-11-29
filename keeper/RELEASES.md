@@ -1,3 +1,9 @@
+## 0.19.6b — Windows desktop miner and saved receiving address
+
+- Let the Windows GPU miner continue to the next job on the same device after a block is accepted.
+- Open an encrypted native wallet backup or public mining address file in the Windows miner to fill its receiving address.
+- Copy the public address or Windows CLI command from Mushroom Miner. Home Assistant users can save the public address with their own sign-in.
+
 ## 0.19.5b — Doodleverse account balances and mining
 
 - Unlock the creator vault to view the tracked DVC total and each address’s spendable, immature and pending amounts. Other networks have watch-only address labels.
