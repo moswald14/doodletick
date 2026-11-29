@@ -6,8 +6,8 @@
   "nodes": [],
   "bootstrap": {
     "href": "bootstrap.json",
-    "sha256": "be579109c67be9e58937d69cec9956f45f4711c1c8cb521925d970eb3970e1bb",
-    "height": 8,
-    "tip": "789c10b7d04d199039e798eb78321eecc552cddd680decc7a147177a8847091f"
+    "sha256": "da401d9f1b24b768cb74db7a747388d64de2c06f5c5c2e9b4a01f871098be685",
+    "height": 16,
+    "tip": "34fa59df0c4e764bf0ccfba42bfc122e6e2fc64019996cb9d676a805d2f2065c"
   }
 }
