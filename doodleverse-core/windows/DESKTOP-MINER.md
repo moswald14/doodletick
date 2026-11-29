@@ -1,8 +1,8 @@
 # Doodleverse GPU Miner for Windows
 
-1. Extract the entire Windows desktop miner ZIP. Keep its files together.
+1. Download and run **Doodleverse-Miner-0.19.10b-win-x64-setup.exe** from the [official GitHub release](https://github.com/moswald14/doodletick/releases/tag/windows-0.19.10b). Open **Doodleverse Miner** from Start. For portable use, extract the entire ZIP and open **Doodleverse-Miner.exe** in that folder.
 2. Start the Doodleverse Keeper on your PC. With the portable Keeper, run **Start-Doodleverse.cmd** from its folder.
-3. Open **Doodleverse-Miner.exe**. Paste your public DVC payout address, choose a saved one in **Wallet Manager**, or click **Open wallet backup** and choose your encrypted native DVC wallet JSON. The app checks the backup’s public address, network and public key, then fills in the payout address and network.
+3. Paste your public DVC payout address, choose a saved one in **Wallet Manager**, or click **Open wallet backup** and choose your encrypted native DVC wallet JSON. The app checks the backup’s public address, network and public key, then fills in the payout address and network.
 4. Check the network and address. Leave **Keeper port** at **4329** for a default portable Keeper, or enter the port of your running local Keeper.
 5. Choose **GPU**, **CPU only**, or **GPU + CPU**, then select **MINE NOW**. The output shows the hash rates, block confirmations from Keeper and any errors. Select **Stop** to finish the run.
 
@@ -10,12 +10,19 @@
 
 **GPU activity** opens a small floating window. It shows live 3D and Compute engine use from Windows and the miner’s dedicated video memory when the driver reports it. The graph follows the miner process during a run. Clear **Miner only while running** to see other apps' activity alongside it.
 
+## Updates
+
+The miner checks its official GitHub releases at startup. Use **Check for updates** for an immediate check. When setup is available, choose whether to download it. The miner checks its size and SHA-256 against GitHub before opening setup. Finish any mining run before updating. Setup provides a current-user install and an entry under **Settings → Apps → Installed apps**.
+
 ## Wallet tools
 
 - **Wallet total** shows the selected address’s DVC at the displayed block, split into matured funds and immature mining rewards. The miner sends the public payout address to local Keeper and refreshes about every 15 seconds. Pending payments change the total when they confirm. If Keeper is offline, on a different network, or still syncing, the panel shows its status while it waits for a balance.
 - **Wallet Manager** saves named public addresses on this PC. Enter an address and its network or choose **Import from file**, then name it and choose **Save address**. Select a saved wallet to copy its address, export its public JSON, remove it from the list, or choose **Use for mining** to fill the miner’s payout fields.
-- **Open Keeper wallet** opens your native DVC wallet in the browser at the selected local Keeper port so you can create or restore encrypted wallets, unlock them, and send DVC.
+- **Receive DVC** opens your local wallet and its public receiving address. Create a wallet or restore your encrypted DVC backup to get started. Use **Copy address** to share the address or paste it into the miner.
+- **Send DVC** opens the same wallet window. Unlock the wallet you want to spend from, enter the recipient’s native DVC address and amount, and review the fee and total. Choose **Sign and send this payment** when they are correct. Keep the transaction ID so you can check confirmation.
 - **Paper wallet maker** opens the bundled offline HTML file. Use it to print a main-network paper wallet or to recover its spending key into an encrypted backup for Keeper.
+
+The wallet window uses the Microsoft Edge WebView2 Runtime and stores its encrypted wallets in a dedicated local profile. To use your browser wallet there, first export its encrypted DVC backup in Keeper, then restore it in the desktop wallet. Each Keeper port has a separate wallet store. Save your encrypted wallet backup and its password so you can restore access after changing ports or PCs.
 
 Wallet Manager stores names, networks and public addresses in `%LOCALAPPDATA%\Doodleverse\DesktopMiner\wallets.json`. **Export address** creates a new public-only JSON file with this shape. Replace the sample address text with your DVC address and use the matching `main`, `test` or `regtest` network if you make one by hand.
 
@@ -27,10 +34,12 @@ See the [wallet format reference for Android and iPhone](MOBILE-WALLETS.md) for 
 
 ## Build from source
 
-Build on Windows with the .NET Framework compiler. Run this from the repository root and choose a new output file.
+Build on Windows with the .NET Framework compiler. Download the Microsoft WebView2 SDK package listed in `WebView2-Sdk.lock.json`, then run these commands from the repository root. The Deno input folder contains the pinned Windows x64 `deno.exe` and `Deno-LICENSE.md` from the Deno 2.9.8 release.
 
 ```powershell
-.\doodleverse-core\windows\Build-Miner-Gui.ps1 -Test -Output .\dist\desktop\Doodleverse-Miner.exe
+.\doodleverse-core\windows\Build-Miner-Gui.ps1 -Test -WebView2Package $webView2Package -Output .\dist\desktop\Doodleverse-Miner.exe
+python .\doodleverse-core\windows\package-desktop-miner.py --version 0.19.10b --build .\dist\desktop --deno-input $denoInput --output .\dist\windows-0.19.10b
+.\doodleverse-core\windows\installer\Build-Installer.ps1 -Version 0.19.10b -Package .\dist\windows-0.19.10b\Doodleverse-Miner-0.19.10b-win-x64.zip -Output .\dist\windows-0.19.10b\Doodleverse-Miner-0.19.10b-win-x64-setup.exe
 ```
 
-The optional `-Test` checks the embedded icon, public balance lookups, address import and export, wallet catalog, GPU counter aggregation, and miner process with disposable fixtures. The finished executable and `Doodleverse-Paper-Wallet.html` belong at the root of the miner bundle. Keep `runtime\deno.exe`, the miner command and the two Scrypt CPU modules in their bundled locations. See the [command-line guide](COMMAND-LINE.md).
+The optional `-Test` checks the embedded icon, public balance lookups, address import and export, wallet catalog, GPU counters, miner process and update verification with disposable fixtures. Keep the portable bundle’s relative paths intact. See the [command-line guide](COMMAND-LINE.md).

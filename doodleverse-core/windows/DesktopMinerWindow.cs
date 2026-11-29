@@ -25,7 +25,8 @@ namespace DoodleverseMiner
         private readonly CheckBox once = new CheckBox { Text = "Stop after one accepted block", AutoSize = true };
         private readonly Button open = new Button { Text = "&Open wallet backup…", AutoSize = true, AccessibleName = "Open wallet backup" };
         private readonly Button wallets = new Button { Text = "&Wallet Manager…", AutoSize = true };
-        private readonly Button keeperWallet = new Button { Text = "Open &Keeper wallet", AutoSize = true };
+        private readonly Button receive = new Button { Text = "&Receive DVC", AutoSize = true };
+        private readonly Button send = new Button { Text = "Send D&VC", AutoSize = true };
         private readonly Button paperMaker = new Button { Text = "&Paper wallet maker", AutoSize = true };
         private readonly Button start = new Button { Text = "&MINE NOW", AutoSize = true, AccessibleName = "Mine now" };
         private readonly Button stop = new Button { Text = "&Stop", AutoSize = true };
@@ -34,22 +35,25 @@ namespace DoodleverseMiner
         private readonly Label walletAmount = new Label { AutoSize = true };
         private readonly Label walletBalanceDetail = new Label { AutoSize = true, Margin = new Padding(0, 0, 0, 3) };
         private readonly Label status = new Label { AutoSize = true, Padding = new Padding(0, 8, 0, 8) };
+        private readonly Button updates = new Button { Text = "Check for &updates", AutoSize = true };
+        private readonly Label updateStatus = new Label { AutoSize = true, Margin = new Padding(6, 7, 0, 0) };
         private readonly TextBox log = new TextBox();
         private readonly ConcurrentQueue<string> lines = new ConcurrentQueue<string>();
         private readonly Timer logTimer = new Timer { Interval = 200 };
         private readonly Timer stopTimer = new Timer { Interval = 18000 };
         private readonly Timer balanceTimer = new Timer();
+        private readonly CancellationTokenSource updateLifetime = new CancellationTokenSource();
         private readonly Icon applicationIcon;
         private CancellationTokenSource balanceLookup;
         private PayoutAddress balancePayout;
         private int balancePort;
         private Process miner;
         private GpuActivityWindow activityWindow;
-        private bool importing, stopRequested, closeWhenStopped;
+        private bool importing, stopRequested, closeWhenStopped, checkingUpdate, installingUpdate;
 
         internal MinerWindow()
         {
-            Text = "Doodleverse GPU Miner";
+            Text = "Doodleverse Miner · " + DesktopMinerUpdates.CurrentVersion;
             using (var iconFile = typeof(MinerWindow).Assembly.GetManifestResourceStream("Doodleverse-Miner.ico"))
                 Icon = applicationIcon = new Icon(iconFile);
             StartPosition = FormStartPosition.CenterScreen;
@@ -125,7 +129,7 @@ namespace DoodleverseMiner
             var help = new Label { AutoSize = true, Text = "Start Keeper before mining. Check hardware runs offline.",
                 ForeColor = Color.FromArgb(78, 62, 87), Padding = new Padding(2, 0, 0, 1) };
             var walletTools = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, WrapContents = true };
-            walletTools.Controls.AddRange(new Control[] { wallets, keeperWallet, paperMaker });
+            walletTools.Controls.AddRange(new Control[] { receive, send, wallets, paperMaker });
 
             var walletTotal = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, WrapContents = false,
                 Margin = Padding.Empty };
@@ -160,10 +164,14 @@ namespace DoodleverseMiner
             log.ForeColor = Color.FromArgb(249, 237, 250);
             log.AccessibleName = "Miner output and errors";
 
-            var body = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 10, Padding = new Padding(15) };
+            var updateControls = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, WrapContents = true };
+            updateControls.Controls.AddRange(new Control[] { updates, updateStatus });
+            updateStatus.ForeColor = Color.FromArgb(78, 62, 87);
+            var body = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 11, Padding = new Padding(15) };
             body.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             for (int index = 0; index < 9; index++) body.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             body.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            body.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             body.Controls.Add(payout, 0, 0);
             body.Controls.Add(walletTools, 0, 1);
             body.Controls.Add(walletBalancePanel, 0, 2);
@@ -174,6 +182,7 @@ namespace DoodleverseMiner
             body.Controls.Add(status, 0, 7);
             body.Controls.Add(new Label { Text = "Miner output", AutoSize = true, Font = new Font(Font, FontStyle.Bold) }, 0, 8);
             body.Controls.Add(log, 0, 9);
+            body.Controls.Add(updateControls, 0, 10);
             var root = new TableLayoutPanel { ColumnCount = 1, RowCount = 2, Dock = DockStyle.Fill };
             root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -184,8 +193,11 @@ namespace DoodleverseMiner
 
             open.Click += ChooseBackup;
             wallets.Click += (sender, args) => OpenWalletManager();
-            keeperWallet.Click += (sender, args) => OpenKeeperWallet();
+            receive.Click += (sender, args) => OpenDvcWallet("receive");
+            send.Click += (sender, args) => OpenDvcWallet("send");
             paperMaker.Click += (sender, args) => OpenPaperMaker();
+            updates.Click += (sender, args) => CheckForUpdates(true);
+            Shown += (sender, args) => CheckForUpdates(false);
             start.Click += (sender, args) => StartMiner(false);
             benchmark.Click += (sender, args) => StartMiner(true);
             activity.Click += (sender, args) => OpenGpuActivity();
@@ -223,12 +235,14 @@ namespace DoodleverseMiner
 
         private void UpdateControls()
         {
-            bool idle = miner == null && !importing;
+            bool idle = miner == null && !importing && !installingUpdate;
             address.Enabled = network.Enabled = keeperPort.Enabled = engine.Enabled = once.Enabled = idle;
             batch.Enabled = idle && (MiningEngine)engine.SelectedIndex != MiningEngine.Cpu;
             cpuThreads.Enabled = idle && (MiningEngine)engine.SelectedIndex != MiningEngine.Gpu;
             open.Enabled = wallets.Enabled = start.Enabled = benchmark.Enabled = idle;
             stop.Enabled = miner != null && !stopRequested;
+            updates.Enabled = !checkingUpdate;
+            send.Enabled = receive.Enabled = !installingUpdate;
         }
 
         private void OpenGpuActivity()
@@ -357,10 +371,67 @@ namespace DoodleverseMiner
             catch (UnauthorizedAccessException) { status.Text = "Windows user data folder unavailable."; }
         }
 
-        private void OpenKeeperWallet()
+        private void OpenDvcWallet(string action)
         {
-            OpenWalletTool(MinerCommand.KeeperUrl((int)keeperPort.Value) + "/scrypt-wallet.html",
-                "Windows could not open the Keeper wallet in your browser.");
+            try { DesktopDvcWallet.Show(this, MinerCommand.KeeperUrl((int)keeperPort.Value), action); }
+            catch (InvalidOperationException error) { status.Text = error.Message; }
+            catch (IOException) { status.Text = "Reinstall the miner or extract the complete portable ZIP to open the wallet."; }
+        }
+
+        private async void CheckForUpdates(bool interactive)
+        {
+            if (checkingUpdate) return;
+            checkingUpdate = true;
+            UpdateControls();
+            var cancellation = updateLifetime.Token;
+            try
+            {
+                if (interactive) updateStatus.Text = "Checking GitHub…";
+                MinerUpdate update = await DesktopMinerUpdates.CheckAsync(cancellation);
+                if (IsDisposed || cancellation.IsCancellationRequested) return;
+                if (update == null)
+                {
+                    updateStatus.Text = interactive ? "No newer Windows release found." : String.Empty;
+                    return;
+                }
+
+                updateStatus.Text = "Version " + update.Version + " is available.";
+                if (!interactive) return;
+                if (miner != null || importing)
+                {
+                    updateStatus.Text = "Version " + update.Version + " is available. Finish mining or importing to install.";
+                    return;
+                }
+                if (MessageBox.Show(this,
+                    "Download version " + update.Version + " from the official Doodle Tick GitHub release?\n\n" +
+                    "After verification, the miner closes and opens Windows Setup.",
+                    "Doodleverse Miner update", MessageBoxButtons.YesNo, MessageBoxIcon.Information,
+                    MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+
+                installingUpdate = true;
+                UpdateControls();
+                updateStatus.Text = "Downloading and verifying setup…";
+                using (var installer = await DesktopMinerUpdates.DownloadAsync(update, cancellation))
+                {
+                    if (await installer.LaunchAsync(cancellation, () => !IsDisposed && miner == null && !importing))
+                    {
+                        Close();
+                        return;
+                    }
+                }
+                if (!IsDisposed) updateStatus.Text = "The update is ready to check again.";
+            }
+            catch (OperationCanceledException) { }
+            catch (MinerUpdateException error)
+            {
+                if (!IsDisposed && interactive)
+                    updateStatus.Text = error.Message;
+            }
+            finally
+            {
+                checkingUpdate = installingUpdate = false;
+                if (!IsDisposed) UpdateControls();
+            }
         }
 
         private void OpenPaperMaker()
@@ -368,7 +439,7 @@ namespace DoodleverseMiner
             string file = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, WalletFiles.PaperMaker);
             if (!File.Exists(file))
             {
-                status.Text = "Extract the full miner ZIP to open the paper wallet maker.";
+                status.Text = "Reinstall the miner or extract the full portable ZIP to open the paper wallet maker.";
                 return;
             }
             OpenWalletTool(file, "Windows could not open the offline paper wallet maker.");
@@ -383,7 +454,7 @@ namespace DoodleverseMiner
 
         private async void StartMiner(bool checkOnly)
         {
-            if (miner != null || importing) return;
+            if (miner != null || importing || installingUpdate) return;
             Process child = null;
             try
             {
@@ -497,6 +568,8 @@ namespace DoodleverseMiner
             if (disposing)
             {
                 if (activityWindow != null) activityWindow.Dispose();
+                updateLifetime.Cancel();
+                updateLifetime.Dispose();
                 CancelWalletBalance();
                 balanceTimer.Dispose();
                 logTimer.Dispose();

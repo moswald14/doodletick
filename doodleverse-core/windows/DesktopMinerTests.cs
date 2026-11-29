@@ -379,6 +379,8 @@ namespace DoodleverseMiner
             Console.WriteLine("Passed Windows GPU engine grouping and miner scope checks.");
             CheckProcess();
             Console.WriteLine("Passed Windows process argument, streaming output and stop checks.");
+            DesktopMinerUpdateTests.Run();
+            DesktopDvcWalletTests.Run();
             return 0;
         }
     }
