@@ -2,7 +2,9 @@
   "schema": "doodleverse-node-directory-v1",
   "network": "main",
   "genesis": "0307d627595365a02cbcfd7c2614be41b1f38989ac550f5499343226f1d2d9bb",
-  "peers": [],
+  "peers": [
+    "132.226.48.187:38474"
+  ],
   "nodes": [],
   "bootstrap": {
     "href": "bootstrap.json",
