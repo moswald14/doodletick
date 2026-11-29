@@ -18,7 +18,13 @@ namespace DoodleverseMiner
         private const string CdnUrl = "https://release-assets.githubusercontent.com/github-production-release-asset-2e65be/123/file?fixture=1";
         private const string DefaultCdnUrl = "https://release-assets.githubusercontent.com/github-production-release-asset/123/asset?fixture=1";
         private const string Digest = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
-        private const string TestVersion = "0.19.12b";
+        private static readonly Version InstalledVersion = Version.Parse(DesktopMinerUpdates.CurrentVersion.TrimEnd('b'));
+        private static readonly string TestVersion = FutureVersion(1);
+
+        private static string FutureVersion(int builds)
+        {
+            return new Version(InstalledVersion.Major, InstalledVersion.Minor, InstalledVersion.Build + builds).ToString(3) + "b";
+        }
 
         private static void Require(bool condition, string message)
         {
@@ -63,14 +69,14 @@ namespace DoodleverseMiner
         {
             byte[] json = Encoding.UTF8.GetBytes("[" + String.Join(",", releases) + "]");
             int count;
-            var update = DesktopMinerUpdates.ReadPage(json, new Version(0, 19, 11), out count);
+            var update = DesktopMinerUpdates.ReadPage(json, InstalledVersion, out count);
             Require(count == releases.Length, "Release page length was incorrect.");
             return update;
         }
 
         private static MinerUpdate CheckReleaseSelection()
         {
-            Require(Find(Release("0.19.10b"), Release("0.19.11b")) == null, "An installed or older release was selected.");
+            Require(Find(Release("0.19.10b"), Release(DesktopMinerUpdates.CurrentVersion)) == null, "An installed or older release was selected.");
             Require(Find(Release("0.19.99b"), Release("0.19.100b"), Release("0.19.11b")).Version == "0.19.100b",
                 "Release ordering must compare numbers independently of list order.");
             Require(Find(Release("0.19.99b"), Release("0.20.0b")).Version == "0.20.0b",
@@ -147,12 +153,13 @@ namespace DoodleverseMiner
         private static void CheckFeedRequests()
         {
             string firstPage = "[" + String.Join(",", Enumerable.Repeat(Release("0.19.9b"), 49)
-                .Concat(new[] { Release("0.19.12b") })) + "]";
-            string lastPage = "[" + Release("0.19.13b") + "]";
+                .Concat(new[] { Release(TestVersion) })) + "]";
+            string later = FutureVersion(2);
+            string lastPage = "[" + Release(later) + "]";
             var fixture = new GitHubFixture(Body(Feed + "1", firstPage), Body(Feed + "2", lastPage));
             using (var client = new HttpClient(fixture))
             {
-                Require(DesktopMinerUpdates.CheckAsync(CancellationToken.None, client).GetAwaiter().GetResult().Version == "0.19.13b",
+                Require(DesktopMinerUpdates.CheckAsync(CancellationToken.None, client).GetAwaiter().GetResult().Version == later,
                     "The updater did not compare releases across pages.");
                 fixture.RequireComplete();
             }
@@ -221,7 +228,7 @@ namespace DoodleverseMiner
             RejectDownload(update, "size differs", Body(origin, "ab", 3));
             RejectDownload(update, "exceeded the expected size", Body(origin, "abcd", 3));
             RejectDownload(update, "SHA-256", Body(origin, "abd"));
-            RejectDownload(new MinerUpdate(new Version(0, 19, 11), 3, Digest), "newer Windows miner release");
+            RejectDownload(new MinerUpdate(InstalledVersion, 3, Digest), "newer Windows miner release");
             Console.WriteLine("Passed Windows update selection, pinned download addresses, integrity, cleanup, cancellation, and launch guard checks.");
         }
     }

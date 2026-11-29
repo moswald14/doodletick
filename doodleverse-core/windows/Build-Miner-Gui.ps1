@@ -40,6 +40,7 @@ $sources = @(
     (Join-Path $PSScriptRoot 'DesktopWalletCatalog.cs'),
     (Join-Path $PSScriptRoot 'DesktopWalletWindow.cs'),
     (Join-Path $PSScriptRoot 'DesktopDvcWallet.cs'),
+    (Join-Path $PSScriptRoot 'DesktopKeeperStartup.cs'),
     (Join-Path $PSScriptRoot 'DesktopMinerUpdates.cs')
 )
 
@@ -48,6 +49,7 @@ if ($Test) {
     $testSources = @(
         (Join-Path $PSScriptRoot 'DesktopMinerTests.cs'),
         (Join-Path $PSScriptRoot 'DesktopMinerUpdateTests.cs'),
+        (Join-Path $PSScriptRoot 'DesktopKeeperStartupTests.cs'),
         (Join-Path $PSScriptRoot 'DesktopDvcWalletTests.cs')
     )
     try {

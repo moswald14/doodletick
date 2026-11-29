@@ -1,6 +1,6 @@
 # Doodle Tick · 0.19.9b
 
-**Windows Miner 0.19.11b** adds a per-user installer, GitHub update checks, and a built-in DVC wallet. Get setup from the [Windows release](https://github.com/moswald14/doodletick/releases/tag/windows-0.19.11b) or see the [Windows miner guide](doodleverse-core/windows/DESKTOP-MINER.md).
+**Windows Miner 0.19.12b** starts your configured local Keeper when you open the miner or start a mining run. Get setup from the [Windows release](https://github.com/moswald14/doodletick/releases/tag/windows-0.19.12b) or see the [Windows miner guide](doodleverse-core/windows/DESKTOP-MINER.md).
 
 **0.19.9b adds a Pi-hosted public block relay and a Windows GPU + CPU miner.** Enable the mainnet block relay in Home Assistant to let compatible Keepers discover the Pi over the internet. The Windows miner can run GPU, CPU, or both, with up to 256 MiB of GPU scratch memory and a floating 3D and Compute activity window.
 

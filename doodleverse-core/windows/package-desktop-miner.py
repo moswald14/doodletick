@@ -56,6 +56,7 @@ def package(args):
         'DesktopMinerInput.cs', 'DesktopMinerWindow.cs', 'DesktopMinerTests.cs',
         'DesktopGpuActivity.cs', 'DesktopWalletCatalog.cs', 'DesktopWalletWindow.cs',
         'DesktopWalletBalance.cs', 'DesktopDvcWallet.cs', 'DesktopDvcWalletTests.cs', 'DesktopMinerUpdates.cs',
+        'DesktopKeeperStartup.cs', 'DesktopKeeperStartupTests.cs',
         'DesktopMinerUpdateTests.cs', 'Doodleverse-Miner.ico', 'mine-scrypt-cli.mjs',
         'scrypt-cpu-round.mjs', 'scrypt-cpu-worker.mjs',
     )

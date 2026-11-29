@@ -381,6 +381,7 @@ namespace DoodleverseMiner
             Console.WriteLine("Passed Windows process argument, streaming output and stop checks.");
             DesktopMinerUpdateTests.Run();
             DesktopDvcWalletTests.Run();
+            DesktopKeeperStartupTests.Run();
             return 0;
         }
     }

@@ -8,6 +8,7 @@ using System.Globalization;
 using System.IO;
 using System.Threading.Tasks;
 using System.Windows.Forms;
+using CancellationToken = System.Threading.CancellationToken;
 using CancellationTokenSource = System.Threading.CancellationTokenSource;
 
 namespace DoodleverseMiner
@@ -28,6 +29,7 @@ namespace DoodleverseMiner
         private readonly Button receive = new Button { Text = "&Receive DVC", AutoSize = true };
         private readonly Button send = new Button { Text = "Send D&VC", AutoSize = true };
         private readonly Button paperMaker = new Button { Text = "&Paper wallet maker", AutoSize = true };
+        private readonly Button chooseKeeper = new Button { Text = "Choose &Keeper…", AutoSize = true, Margin = new Padding(2, 24, 3, 3) };
         private readonly Button start = new Button { Text = "&MINE NOW", AutoSize = true, AccessibleName = "Mine now" };
         private readonly Button stop = new Button { Text = "&Stop", AutoSize = true };
         private readonly Button benchmark = new Button { Text = "Check &hardware", AutoSize = true };
@@ -35,6 +37,7 @@ namespace DoodleverseMiner
         private readonly Label walletAmount = new Label { AutoSize = true };
         private readonly Label walletBalanceDetail = new Label { AutoSize = true, Margin = new Padding(0, 0, 0, 3) };
         private readonly Label status = new Label { AutoSize = true, Padding = new Padding(0, 8, 0, 8) };
+        private readonly Label keeperStatus = new Label { AutoSize = true, Text = "Checking local Keeper…", MaximumSize = new Size(570, 0) };
         private readonly Button updates = new Button { Text = "Check for &updates", AutoSize = true };
         private readonly Label updateStatus = new Label { AutoSize = true, Margin = new Padding(6, 7, 0, 0) };
         private readonly TextBox log = new TextBox();
@@ -43,13 +46,18 @@ namespace DoodleverseMiner
         private readonly Timer stopTimer = new Timer { Interval = 18000 };
         private readonly Timer balanceTimer = new Timer();
         private readonly CancellationTokenSource updateLifetime = new CancellationTokenSource();
+        private readonly CancellationTokenSource keeperLifetime = new CancellationTokenSource();
+        private readonly DesktopKeeperStartup keeperStartup = new DesktopKeeperStartup();
         private readonly Icon applicationIcon;
         private CancellationTokenSource balanceLookup;
+        private CancellationTokenSource miningCheck;
         private PayoutAddress balancePayout;
         private int balancePort;
         private Process miner;
         private GpuActivityWindow activityWindow;
-        private bool importing, stopRequested, closeWhenStopped, checkingUpdate, installingUpdate;
+        private string keeperBundleFolder;
+        private int keeperCheck;
+        private bool importing, preparingMiner, stopRequested, closeWhenStopped, checkingUpdate, installingUpdate;
 
         internal MinerWindow()
         {
@@ -91,7 +99,7 @@ namespace DoodleverseMiner
             network.Width = 207;
             keeperPort.Minimum = 1;
             keeperPort.Maximum = 65535;
-            keeperPort.Value = 4329;
+            keeperPort.Value = DesktopKeeperStartup.DefaultPort;
             keeperPort.Width = 93;
             keeperPort.AccessibleName = "Local Keeper port";
             engine.DropDownStyle = ComboBoxStyle.DropDownList;
@@ -121,13 +129,14 @@ namespace DoodleverseMiner
             var options = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, WrapContents = true };
             options.Controls.Add(ControlGroup("Network", network));
             options.Controls.Add(ControlGroup("Keeper port", keeperPort));
+            options.Controls.Add(chooseKeeper);
             var hardware = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, WrapContents = true };
             hardware.Controls.Add(ControlGroup("Engine", engine));
             hardware.Controls.Add(ControlGroup("GPU memory", batch));
             hardware.Controls.Add(ControlGroup("CPU workers", cpuThreads));
             hardware.Controls.Add(activity);
-            var help = new Label { AutoSize = true, Text = "Start Keeper before mining. Check hardware runs offline.",
-                ForeColor = Color.FromArgb(78, 62, 87), Padding = new Padding(2, 0, 0, 1) };
+            keeperStatus.ForeColor = Color.FromArgb(78, 62, 87);
+            keeperStatus.Padding = new Padding(2, 0, 0, 1);
             var walletTools = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, WrapContents = true };
             walletTools.Controls.AddRange(new Control[] { receive, send, wallets, paperMaker });
 
@@ -177,7 +186,7 @@ namespace DoodleverseMiner
             body.Controls.Add(walletBalancePanel, 0, 2);
             body.Controls.Add(options, 0, 3);
             body.Controls.Add(hardware, 0, 4);
-            body.Controls.Add(help, 0, 5);
+            body.Controls.Add(keeperStatus, 0, 5);
             body.Controls.Add(actions, 0, 6);
             body.Controls.Add(status, 0, 7);
             body.Controls.Add(new Label { Text = "Miner output", AutoSize = true, Font = new Font(Font, FontStyle.Bold) }, 0, 8);
@@ -196,8 +205,12 @@ namespace DoodleverseMiner
             receive.Click += (sender, args) => OpenDvcWallet("receive");
             send.Click += (sender, args) => OpenDvcWallet("send");
             paperMaker.Click += (sender, args) => OpenPaperMaker();
+            chooseKeeper.Click += ChooseKeeperFolder;
             updates.Click += (sender, args) => CheckForUpdates(true);
-            Shown += (sender, args) => CheckForUpdates(false);
+            Shown += async (sender, args) => {
+                CheckForUpdates(false);
+                await CheckKeeperAsync((Network)network.SelectedItem, (int)keeperPort.Value);
+            };
             start.Click += (sender, args) => StartMiner(false);
             benchmark.Click += (sender, args) => StartMiner(true);
             activity.Click += (sender, args) => OpenGpuActivity();
@@ -219,6 +232,12 @@ namespace DoodleverseMiner
             address.TextChanged += ResetWalletBalance;
             network.SelectedIndexChanged += ResetWalletBalance;
             keeperPort.TextChanged += ResetWalletBalance;
+            network.SelectedIndexChanged += KeeperSelectionChanged;
+            keeperPort.ValueChanged += KeeperSelectionChanged;
+            try { keeperBundleFolder = DesktopKeeperStartup.ReadBundleFolder(); }
+            catch (InvalidDataException) { keeperStatus.Text = "Use Choose Keeper to set the local Keeper folder again."; }
+            catch (IOException) { keeperStatus.Text = "Use Choose Keeper to set the local Keeper folder again."; }
+            catch (UnauthorizedAccessException) { keeperStatus.Text = "Use Choose Keeper to set the local Keeper folder again."; }
             ResetWalletBalance(this, EventArgs.Empty);
             status.Text = "Ready. Enter a payout address or choose one in Wallet Manager.";
             UpdateControls();
@@ -235,12 +254,12 @@ namespace DoodleverseMiner
 
         private void UpdateControls()
         {
-            bool idle = miner == null && !importing && !installingUpdate;
+            bool idle = miner == null && !importing && !installingUpdate && !preparingMiner;
             address.Enabled = network.Enabled = keeperPort.Enabled = engine.Enabled = once.Enabled = idle;
             batch.Enabled = idle && (MiningEngine)engine.SelectedIndex != MiningEngine.Cpu;
             cpuThreads.Enabled = idle && (MiningEngine)engine.SelectedIndex != MiningEngine.Gpu;
-            open.Enabled = wallets.Enabled = start.Enabled = benchmark.Enabled = idle;
-            stop.Enabled = miner != null && !stopRequested;
+            open.Enabled = wallets.Enabled = start.Enabled = benchmark.Enabled = chooseKeeper.Enabled = idle;
+            stop.Enabled = (miner != null && !stopRequested) || (miningCheck != null && !miningCheck.IsCancellationRequested);
             updates.Enabled = !checkingUpdate;
             send.Enabled = receive.Enabled = !installingUpdate;
         }
@@ -371,9 +390,78 @@ namespace DoodleverseMiner
             catch (UnauthorizedAccessException) { status.Text = "Windows user data folder unavailable."; }
         }
 
-        private void OpenDvcWallet(string action)
+        private void KeeperSelectionChanged(object sender, EventArgs args)
         {
-            try { DesktopDvcWallet.Show(this, MinerCommand.KeeperUrl((int)keeperPort.Value), action); }
+            keeperCheck++;
+            keeperStatus.Text = "Keeper will be checked before mining.";
+        }
+
+        private async void ChooseKeeperFolder(object sender, EventArgs args)
+        {
+            string selected;
+            using (var picker = new OpenFileDialog {
+                Title = "Choose Start-Doodleverse.cmd in your existing Keeper folder",
+                Filter = "Doodleverse Keeper launcher|Start-Doodleverse.cmd",
+                CheckFileExists = true, CheckPathExists = true, RestoreDirectory = true,
+                InitialDirectory = keeperBundleFolder ?? String.Empty
+            })
+            {
+                if (picker.ShowDialog(this) != DialogResult.OK) return;
+                if (!String.Equals(Path.GetFileName(picker.FileName), "Start-Doodleverse.cmd", StringComparison.OrdinalIgnoreCase))
+                {
+                    keeperStatus.Text = "Choose the Start-Doodleverse.cmd file from your local Keeper.";
+                    return;
+                }
+                selected = Path.GetDirectoryName(picker.FileName);
+            }
+
+            importing = true;
+            UpdateControls();
+            try
+            {
+                keeperBundleFolder = await Task.Run(() => DesktopKeeperStartup.SaveBundleFolder(selected));
+                if (!IsDisposed) await CheckKeeperAsync((Network)network.SelectedItem, (int)keeperPort.Value);
+            }
+            catch (InvalidDataException error) { if (!IsDisposed) keeperStatus.Text = error.Message; }
+            catch (IOException) { if (!IsDisposed) keeperStatus.Text = "Windows could not save the Keeper folder."; }
+            catch (UnauthorizedAccessException) { if (!IsDisposed) keeperStatus.Text = "Windows could not open or save the Keeper folder."; }
+            finally { importing = false; if (!IsDisposed) UpdateControls(); }
+        }
+
+        private async Task<bool> CheckKeeperAsync(Network selected, int port, CancellationToken? waiting = null)
+        {
+            int check = ++keeperCheck;
+            var cancellation = waiting ?? keeperLifetime.Token;
+            keeperStatus.Text = "Checking local Keeper…";
+            var progress = new Progress<string>(message => {
+                if (!IsDisposed && keeperCheck == check) keeperStatus.Text = message;
+            });
+            try
+            {
+                var result = await keeperStartup.EnsureReadyAsync(selected, port, keeperBundleFolder, progress, cancellation);
+                if (IsDisposed || cancellation.IsCancellationRequested) return false;
+                if (keeperCheck == check)
+                {
+                    keeperCheck++;
+                    keeperStatus.Text = result.Message;
+                    if (result.Ready && result.Started) ResetWalletBalance(this, EventArgs.Empty);
+                }
+                return result.Ready;
+            }
+            catch (OperationCanceledException)
+            {
+                if (!IsDisposed && keeperCheck == check) KeeperSelectionChanged(this, EventArgs.Empty);
+                return false;
+            }
+        }
+
+        private async void OpenDvcWallet(string action)
+        {
+            int port = (int)keeperPort.Value;
+            if (action == "send" && miner == null)
+                await CheckKeeperAsync((Network)network.SelectedItem, port);
+            if (IsDisposed || port != (int)keeperPort.Value) return;
+            try { DesktopDvcWallet.Show(this, MinerCommand.KeeperUrl(port), action); }
             catch (InvalidOperationException error) { status.Text = error.Message; }
             catch (IOException) { status.Text = "Reinstall the miner or extract the complete portable ZIP to open the wallet."; }
         }
@@ -397,7 +485,7 @@ namespace DoodleverseMiner
 
                 updateStatus.Text = "Version " + update.Version + " is available.";
                 if (!interactive) return;
-                if (miner != null || importing)
+                if (miner != null || importing || preparingMiner)
                 {
                     updateStatus.Text = "Version " + update.Version + " is available. Finish mining or importing to install.";
                     return;
@@ -413,7 +501,7 @@ namespace DoodleverseMiner
                 updateStatus.Text = "Downloading and verifying setup…";
                 using (var installer = await DesktopMinerUpdates.DownloadAsync(update, cancellation))
                 {
-                    if (await installer.LaunchAsync(cancellation, () => !IsDisposed && miner == null && !importing))
+                    if (await installer.LaunchAsync(cancellation, () => !IsDisposed && miner == null && !importing && !preparingMiner))
                     {
                         Close();
                         return;
@@ -454,19 +542,38 @@ namespace DoodleverseMiner
 
         private async void StartMiner(bool checkOnly)
         {
-            if (miner != null || importing || installingUpdate) return;
+            if (miner != null || importing || installingUpdate || preparingMiner) return;
             Process child = null;
+            preparingMiner = true;
+            UpdateControls();
             try
             {
                 var selected = (Network)network.SelectedItem;
                 var selectedEngine = (MiningEngine)engine.SelectedIndex;
+                int port = (int)keeperPort.Value;
                 var command = MinerCommand.Create(AppDomain.CurrentDomain.BaseDirectory, selected, address.Text.Trim(),
-                    (int)keeperPort.Value, MinerCommand.Batches[batch.SelectedIndex], checkOnly, once.Checked, selectedEngine, (int)cpuThreads.Value);
+                    port, MinerCommand.Batches[batch.SelectedIndex], checkOnly, once.Checked, selectedEngine, (int)cpuThreads.Value);
+                if (!checkOnly)
+                {
+                    miningCheck = CancellationTokenSource.CreateLinkedTokenSource(keeperLifetime.Token);
+                    UpdateControls();
+                    status.Text = "Waiting for local Keeper…";
+                    bool ready = await CheckKeeperAsync(selected, port, miningCheck.Token);
+                    if (IsDisposed) return;
+                    if (!ready || miningCheck.IsCancellationRequested)
+                    {
+                        status.Text = miningCheck.IsCancellationRequested ? "Mining start canceled." : "Ready to mine once Keeper connects.";
+                        return;
+                    }
+                    miningCheck.Dispose();
+                    miningCheck = null;
+                }
                 status.Text = checkOnly ? "Checking hardware…" : "Starting Scrypt mining…";
                 AppendLog(checkOnly ? "Starting the offline " + engine.Text + " check." : "Starting Scrypt on the " + selected.Label + ".");
                 child = Process.Start(command);
                 if (child == null) throw new InvalidOperationException();
                 miner = child;
+                preparingMiner = false;
                 child.OutputDataReceived += (sender, args) => QueueLog(args.Data, false);
                 child.ErrorDataReceived += (sender, args) => QueueLog(args.Data, true);
                 child.BeginOutputReadLine();
@@ -488,17 +595,22 @@ namespace DoodleverseMiner
             catch (InvalidOperationException) { status.Text = "The bundled miner could not be started or monitored."; }
             finally
             {
-                logTimer.Stop();
-                stopTimer.Stop();
+                if (miningCheck != null) { miningCheck.Dispose(); miningCheck = null; }
                 if (child != null)
                 {
                     if (!child.HasExited) TryTerminate(child);
                     child.Dispose();
                 }
                 miner = null;
+                preparingMiner = false;
                 stopRequested = false;
-                UpdateControls();
-                if (closeWhenStopped) Close();
+                if (!IsDisposed)
+                {
+                    logTimer.Stop();
+                    stopTimer.Stop();
+                    UpdateControls();
+                    if (closeWhenStopped) Close();
+                }
             }
         }
 
@@ -534,6 +646,12 @@ namespace DoodleverseMiner
 
         private void RequestStop()
         {
+            if (miningCheck != null)
+            {
+                miningCheck.Cancel();
+                UpdateControls();
+                return;
+            }
             if (miner == null || stopRequested) return;
             stopRequested = true;
             status.Text = "Stopping. Waiting for the miner to finish.";
@@ -570,6 +688,8 @@ namespace DoodleverseMiner
                 if (activityWindow != null) activityWindow.Dispose();
                 updateLifetime.Cancel();
                 updateLifetime.Dispose();
+                keeperLifetime.Cancel();
+                keeperLifetime.Dispose();
                 CancelWalletBalance();
                 balanceTimer.Dispose();
                 logTimer.Dispose();
