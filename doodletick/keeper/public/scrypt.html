@@ -41,9 +41,9 @@
 <p id="windows-command-help" class="hint">Run the command from your Windows miner folder while Keeper is running. The download contains your public address and network.</p>
 </div>
 </div>
-<div class="settings"><div><label for="algorithm">Algorithm</label><select id="algorithm"><option value="scrypt">Scrypt 1024/1/1</option></select></div><div><label for="intensity">GPU intensity</label><select id="intensity"><option value="eco">Eco — 64 nonces per batch</option><option value="balanced">Balanced — 128 nonces per batch</option></select></div></div>
+<div class="settings"><div><label for="algorithm">Algorithm</label><select id="algorithm"><option value="scrypt">Scrypt 1024/1/1</option></select></div><div><label for="intensity">GPU intensity</label><select id="intensity"><option value="eco">Eco — 64 nonces per batch</option><option value="balanced">Balanced — 128 nonces per batch</option><option value="128mib">128 MiB — 1,024 nonces per batch</option><option value="256mib">256 MiB — 2,048 nonces per batch</option></select></div></div>
 <label class="toggle"><input type="checkbox" id="keep-mining" role="switch"><span>Keep mining and submit found blocks automatically</span></label>
-<p class="hint">Starts only when you press MINE NOW or run the mine command. Pauses when this tab is hidden; start again to resume. Scrypt is the chain’s fixed algorithm.</p>
+<p class="hint">Use Check GPU to test the selected scratch memory size. Mining starts when you press MINE NOW or run the mine command. If this tab is hidden, start again to resume.</p>
 <div class="actions"><button id="mine" type="submit" disabled>MINE NOW</button><button id="stop" type="button" disabled>Stop</button><button id="check-gpu" type="button" disabled>Check GPU</button><button id="refresh" type="button" disabled>Check node</button></div></form>
 <p id="mining-status" role="status" aria-live="polite">Mining is stopped.</p><div class="readouts"><span><strong id="hashrate">0</strong> hashes / second</span><span><strong id="accepted">0</strong> blocks accepted this session</span></div></section>
 <details class="panel"><summary>Connect your own node</summary><p>The Windows miner and Home Assistant app include a Doodleverse node. Connect at least one peer on the same network before mining. The node’s control port stays on the computer; wallet keys stay in your browser.</p>

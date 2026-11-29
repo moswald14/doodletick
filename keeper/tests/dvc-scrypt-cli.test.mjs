@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { scryptSync } from 'node:crypto';
 import { parseScryptCliArgs, runScryptCli, watchMinerInput } from '../../doodleverse-core/windows/mine-scrypt-cli.mjs';
+import { CPU_WORKER_CANDIDATES, mineScryptCpu } from '../../doodleverse-core/windows/scrypt-cpu-round.mjs';
 import { SCRYPT_NETWORKS } from '../dvc-scrypt-protocol.mjs';
 
 const address = 'nN4Sw2htFVUvZRxFEjazTvw849rJBkNxhz';
@@ -12,7 +14,7 @@ const status = { connected: true, network: 'regtest', genesis: SCRYPT_NETWORKS.r
 const work = { status: 'found', nonce: 15, attempts: 128, elapsedMs: 250, backend: 'webgpu' };
 const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 
-function fixture({ fetchRoute, mineRound, signal } = {}) {
+function fixture({ fetchRoute, mineRound, cpuRound, signal, cliOptions = options, expectedNonce = work.nonce } = {}) {
   const calls = [], messages = [], waits = [];
   const jobs = [42, 43].map(height => ({
     address, network: 'regtest', id: height.toString(16).repeat(24), height, expires: 5000,
@@ -43,14 +45,14 @@ function fixture({ fetchRoute, mineRound, signal } = {}) {
         current = jobs[jobIndex++];
         return json(current);
       case 'submit':
-        assert.deepEqual(body, { id: current.id, nonce: 15 });
+        assert.deepEqual(body, { id: current.id, nonce: expectedNonce });
         return json({
           accepted: true, address, network: 'regtest', hash: '09'.repeat(32), height: current.height,
           rewardAtoms: current.rewardAtoms, transactionCount: 1, feesAtoms: 226000,
         });
     }
   };
-  const run = () => runScryptCli(options, {
+  const run = () => runScryptCli(cliOptions, {
     fetcher, mineRound: mineRound ?? (async params => {
       assert.equal(params.header.length, 80);
       assert.equal(params.cliBatchSize, 128);
@@ -58,7 +60,7 @@ function fixture({ fetchRoute, mineRound, signal } = {}) {
       assert.equal(params.maxSeconds, 4);
       return work;
     }),
-    now: () => 1000, signal, log: line => messages.push(line),
+    now: () => 1000, signal, cpuRound, log: line => messages.push(line),
     wait: async ms => waits.push(ms),
   });
   return { run, calls, jobs, messages, waits };
@@ -73,9 +75,24 @@ test('CLI requires an explicit network and public address with a canonical local
     'http://127.0.0.1:4329/api', 'http://127.0.0.1:4329/?x=y', 'http://2130706433:4329', 'http://127.0.0.2:4329', 'http://127.0.0.1:4329@elsewhere']) {
     assert.throws(() => parseScryptCliArgs([...basicArgs, '--keeper', url]), /local Keeper/);
   }
-  for (const extra of [['--once'], ['--wallet'], ['--batch', '1024'], ['--batch', '0128'], ['--benchmark']]) {
+  for (const extra of [['--once'], ['--wallet'], ['--batch', '4096'], ['--batch', '0128'], ['--benchmark']]) {
     assert.throws(() => parseScryptCliArgs([...basicArgs, ...extra]));
   }
+});
+
+test('CPU workers are explicit, default to one, and have a bounded thread count', () => {
+  assert.equal(parseScryptCliArgs(basicArgs).engine, 'gpu');
+  assert.equal(parseScryptCliArgs(basicArgs).cpuThreads, undefined);
+  assert.equal(parseScryptCliArgs([...basicArgs, '--engine', 'cpu']).cpuThreads, 1);
+  const hybrid = parseScryptCliArgs(['--benchmark', '--engine', 'hybrid', '--cpu-threads', '8', '--batch', '2048']);
+  assert.equal(hybrid.cpuThreads, 8);
+  assert.equal(hybrid.batchSize, 2048);
+  for (const threads of ['0', '9', '01', '1.5', '1e0', 'Infinity']) {
+    assert.throws(() => parseScryptCliArgs([...basicArgs, '--engine', 'cpu', '--cpu-threads', threads]), /whole number/);
+  }
+  assert.throws(() => parseScryptCliArgs([...basicArgs, '--cpu-threads', '1']), /cpu or hybrid/);
+  assert.throws(() => parseScryptCliArgs([...basicArgs, '--engine', 'cpu', '--batch', '128']), /gpu or hybrid/);
+  assert.throws(() => parseScryptCliArgs([...basicArgs, '--engine', 'auto']), /gpu, cpu, or hybrid/);
 });
 
 test('benchmark performs only bounded GPU work and reports throughput', async () => {
@@ -101,6 +118,84 @@ test('an accepted receipt binds the result to the job and stops --once after one
   assert.equal(receipt.height, 42);
   assert.ok(miner.messages.some(line => /512\.00 H\/s/.test(line)));
   assert.match(miner.messages.at(-1), /Accepted block 42 .*Reward 50\.00226000 DVC including 0\.00226000 DVC fees/);
+});
+
+test('the CPU worker hashes the exact Scrypt header nonce and checks the inclusive Core target', async () => {
+  const header = Uint8Array.from({ length: 80 }, (_, i) => i);
+  const candidate = Buffer.from(header);
+  const nonce = 0xffffffff;
+  candidate.writeUInt32LE(nonce, 76);
+  const target = scryptSync(candidate, candidate, 32, { N: 1024, r: 1, p: 1 }).reverse().toString('hex');
+  const below = (BigInt('0x' + target) - 1n).toString(16).padStart(64, '0');
+  const equal = await mineScryptCpu({ header, target, startNonce: nonce });
+  assert.equal(equal.backend, 'cpu');
+  assert.equal(equal.status, 'found');
+  assert.equal(equal.nonce, nonce);
+  assert.equal(equal.attempts, 1);
+  const exceeded = await mineScryptCpu({ header, target: below, startNonce: nonce });
+  assert.equal(exceeded.status, 'exhausted');
+  assert.equal(exceeded.attempts, 1);
+  assert.deepEqual(header, Uint8Array.from({ length: 80 }, (_, i) => i));
+});
+
+test('CPU CLI passes the selected thread count and does not invoke WebGPU', async () => {
+  const miner = fixture({
+    cliOptions: { ...options, engine: 'cpu', cpuThreads: 3 },
+    mineRound: () => assert.fail('CPU mode invoked WebGPU'),
+    cpuRound: async params => {
+      assert.equal(params.cpuThreads, 3);
+      assert.equal(params.maxSeconds, 4);
+      return { ...work, backend: 'cpu' };
+    },
+  });
+  assert.equal((await miner.run()).height, 42);
+  assert.match(miner.messages[0], /CPU with 3 workers/);
+});
+
+for (const winner of ['webgpu', 'cpu']) {
+  test(`hybrid accepts the first ${winner} solution and stops the other engine before submission`, async () => {
+    const started = Promise.withResolvers();
+    const ranges = new Map();
+    const low = 15, high = 1_048_590;
+    let running = 0;
+    async function run(backend, params) {
+      ranges.set(backend, [params.startNonce, params.startNonce + params.maxCandidates]);
+      assert.equal(params.cpuThreads, 2);
+      if (++running === 2) started.resolve();
+      try {
+        await started.promise;
+        if (backend === winner) return { ...work, backend, nonce: backend === 'webgpu' ? low : high };
+        if (!params.signal.aborted) await new Promise(resolve => params.signal.addEventListener('abort', resolve, { once: true }));
+        return { ...work, backend, status: 'stopped', nonce: null };
+      } finally { running--; }
+    }
+    const miner = fixture({
+      cliOptions: { ...options, engine: 'hybrid', cpuThreads: 2 },
+      expectedNonce: winner === 'webgpu' ? low : high,
+      fetchRoute(route) { if (route === 'submit') assert.equal(running, 0); },
+      mineRound: params => run('webgpu', params),
+      cpuRound: params => run('cpu', params),
+    });
+    assert.equal((await miner.run()).height, 42);
+    assert.equal(ranges.get('webgpu')[0], 0);
+    assert.equal(ranges.get('webgpu')[1], ranges.get('cpu')[0]);
+    assert.equal(ranges.get('cpu')[1] - ranges.get('cpu')[0], 2 * CPU_WORKER_CANDIDATES);
+    assert.equal(miner.calls.filter(call => call.route === 'submit').length, 1);
+    assert.ok(miner.messages.some(line => /GPU .* H\/s, CPU .* H\/s.*256 hashes/.test(line)));
+  });
+}
+
+test('a hybrid engine failure aborts its sibling and never posts a candidate', async () => {
+  const miner = fixture({
+    cliOptions: { ...options, engine: 'hybrid' },
+    mineRound: async () => { throw Error('Test GPU failure'); },
+    cpuRound: async ({ signal }) => {
+      if (!signal.aborted) await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }));
+      return { ...work, backend: 'cpu', status: 'stopped', nonce: null };
+    },
+  });
+  await assert.rejects(miner.run(), /Test GPU failure/);
+  assert.ok(!miner.calls.some(call => call.route === 'submit'));
 });
 
 test('stale submissions wait and use a fresh job, and foreign networks never receive a mining request', async () => {

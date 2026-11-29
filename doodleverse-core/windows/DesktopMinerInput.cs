@@ -261,9 +261,12 @@ namespace DoodleverseMiner
         }
     }
 
+    internal enum MiningEngine { Gpu, Hybrid, Cpu }
+
     internal static class MinerCommand
     {
-        internal static readonly int[] Batches = { 128, 256, 512 };
+        internal static readonly int[] Batches = { 128, 256, 512, 1024, 2048 };
+        internal const int MaxCpuThreads = 8;
 
         internal static string KeeperUrl(int port)
         {
@@ -272,26 +275,39 @@ namespace DoodleverseMiner
         }
 
         internal static ProcessStartInfo Create(string bundleDirectory, Network network, string address,
-            int port, int batch, bool benchmark, bool once)
+            int port, int batch, bool benchmark, bool once, MiningEngine engine = MiningEngine.Gpu, int cpuThreads = 1)
         {
-            if (Array.IndexOf(Batches, batch) < 0) throw new InvalidDataException("Choose a GPU batch size.");
+            if (!Enum.IsDefined(typeof(MiningEngine), engine)) throw new InvalidDataException("Choose a mining engine.");
+            if (engine != MiningEngine.Cpu && Array.IndexOf(Batches, batch) < 0)
+                throw new InvalidDataException("Choose a GPU batch size.");
+            if (engine != MiningEngine.Gpu && (cpuThreads < 1 || cpuThreads > MaxCpuThreads))
+                throw new InvalidDataException("Choose between 1 and 8 CPU workers.");
             if (!benchmark) PayoutAddress.Validate(address, network);
             string keeperUrl = benchmark ? null : KeeperUrl(port);
 
             string directory = Path.GetFullPath(bundleDirectory);
             string runtime = Path.Combine(directory, "runtime", "deno.exe");
-            string script = Path.Combine(directory, "doodleverse-core", "windows", "mine-scrypt-cli.mjs");
+            string cliDirectory = Path.Combine(directory, "doodleverse-core", "windows");
+            string script = Path.Combine(cliDirectory, "mine-scrypt-cli.mjs");
             if (!File.Exists(runtime) || !File.Exists(script))
                 throw new InvalidDataException("Extract the full Windows miner ZIP and run this app from that folder.");
 
             var arguments = new List<string> { "run", "--unstable-webgpu", "--no-config", "--no-lock", "--no-prompt", "--cached-only" };
             if (!benchmark) arguments.Add("--allow-net=127.0.0.1");
-            // The script path is fixed within the bundle. User inputs below
-            // are restricted to address digits, a network ID and port/batch numbers.
+            if (engine != MiningEngine.Gpu)
+            {
+                string worker = Path.Combine(cliDirectory, "scrypt-cpu-worker.mjs");
+                if (!File.Exists(worker)) throw new InvalidDataException("Extract the complete miner ZIP to use CPU workers.");
+                arguments.Add("\"--allow-read=" + worker + "\"");
+            }
+            // Both script paths are fixed within the bundle. Other arguments are validated above.
             arguments.Add("\"" + script + "\"");
             arguments.Add("--stop-on-stdin");
-            arguments.Add("--batch");
-            arguments.Add(batch.ToString(CultureInfo.InvariantCulture));
+            arguments.AddRange(new[] { "--engine", engine.ToString().ToLowerInvariant() });
+            if (engine != MiningEngine.Cpu)
+                arguments.AddRange(new[] { "--batch", batch.ToString(CultureInfo.InvariantCulture) });
+            if (engine != MiningEngine.Gpu)
+                arguments.AddRange(new[] { "--cpu-threads", cpuThreads.ToString(CultureInfo.InvariantCulture) });
             if (benchmark) arguments.Add("--benchmark");
             else
             {
@@ -308,6 +324,19 @@ namespace DoodleverseMiner
             start.EnvironmentVariables["NO_PROXY"] = "127.0.0.1";
             start.EnvironmentVariables["DENO_NO_UPDATE_CHECK"] = "1";
             start.EnvironmentVariables["NO_COLOR"] = "1";
+            if (engine != MiningEngine.Cpu)
+            {
+                if (String.IsNullOrEmpty(start.EnvironmentVariables["DENO_WEBGPU_BACKEND"]))
+                    start.EnvironmentVariables["DENO_WEBGPU_BACKEND"] = "dx12";
+                string compilerDirectory = Path.Combine(Environment.SystemDirectory, "Microsoft-Edge-WebView");
+                if (String.Equals(start.EnvironmentVariables["DENO_WEBGPU_BACKEND"], "dx12", StringComparison.OrdinalIgnoreCase) &&
+                    String.IsNullOrEmpty(start.EnvironmentVariables["DENO_WEBGPU_DX12_COMPILER"]) &&
+                    File.Exists(Path.Combine(compilerDirectory, "dxcompiler.dll")) && File.Exists(Path.Combine(compilerDirectory, "dxil.dll")))
+                {
+                    start.EnvironmentVariables["DENO_WEBGPU_DX12_COMPILER"] = "dxc";
+                    start.EnvironmentVariables["PATH"] = compilerDirectory + Path.PathSeparator + start.EnvironmentVariables["PATH"];
+                }
+            }
             return start;
         }
     }

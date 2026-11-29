@@ -175,7 +175,7 @@ function maintainCoreDirectory({ readDirectory, initialPeers, usePublicPeers, ca
   return () => controller.abort();
 }
 
-export async function startCoreProcess({ binary = '/usr/local/bin/doodleverse-core', dataDir = '/data/doodleverse-core', network = 'regtest', peers = [], listen = false,
+export async function startCoreProcess({ binary = '/usr/local/bin/doodleverse-core', dataDir = '/data/doodleverse-core', network = 'regtest', peers = [], listen = false, loopbackPeer = false,
   manifestFile = DEFAULT_MANIFEST, rpcPort, p2pPort, startupTimeoutMs = 60000, recoveryTip, onUnexpectedExit = () => {}, signal, now = Date.now,
   spawnProcess = spawn, rpcRequest = rpc, pause = delay, loadDirectory = loadCoreNetworkDirectory } = {}) {
   const aborted = () => Object.assign(new Error('Doodleverse node startup was cancelled. Its data was preserved.'), { name: 'AbortError', code: 'ABORT_ERR' });
@@ -195,6 +195,8 @@ export async function startCoreProcess({ binary = '/usr/local/bin/doodleverse-co
   checkAbort();
   const manifest = JSON.parse(await readFile(manifestFile, 'utf8'));
   const options = validateCoreOptions({ network, peers, listen }, manifest);
+  if (typeof loopbackPeer !== 'boolean') throw problem('Invalid Doodleverse loopback peer setting.');
+  const peerBind = options.listen ? '0.0.0.0' : loopbackPeer ? '127.0.0.1' : null;
   const maxTipAge = recoveryTip ? stalledTipWindow(recoveryTip, options, now) : null;
   const corePath = path.resolve(binary), directory = path.resolve(dataDir);
   const binaryStat = await lstat(corePath);
@@ -215,7 +217,7 @@ export async function startCoreProcess({ binary = '/usr/local/bin/doodleverse-co
   const cookieFile = path.join(directory, suffix, '.cookie');
   const args = [`-datadir=${directory}`, `-conf=${configFile}`, '-daemon=0', '-server=1', '-disablewallet=1', '-txindex=1', '-rest=0',
     '-rpcbind=127.0.0.1', '-rpcallowip=127.0.0.1', `-rpcport=${rpcNumber}`, `-port=${p2pNumber}`,
-    `-listen=${listen ? 1 : 0}`, ...(listen ? ['-bind=0.0.0.0'] : []), '-dnsseed=0', '-discover=0', '-upnp=0', '-onion=0',
+    `-listen=${peerBind ? 1 : 0}`, ...(peerBind ? [`-bind=${peerBind}`] : []), '-dnsseed=0', '-discover=0', '-upnp=0', '-onion=0',
     '-maxconnections=16', '-maxmempool=64', '-dbcache=64', '-par=2', '-printtoconsole=0', '-shrinkdebugfile=1',
     ...(maxTipAge === null ? [] : [`-maxtipage=${maxTipAge}`]),
     ...(network === 'regtest' ? ['-regtest=1'] : network === 'test' ? ['-testnet=1'] : []),
@@ -279,7 +281,8 @@ export async function startCoreProcess({ binary = '/usr/local/bin/doodleverse-co
           readDirectory, initialPeers: directoryPeers, usePublicPeers: options.peers.length === 0, callCore, signal,
         });
         ready = true;
-        return { network, dataDir: directory, rpcUrl: `http://127.0.0.1:${rpcNumber}`, cookieFile, close, healthy: () => ready && !exited, pid: child.pid };
+        return { network, dataDir: directory, rpcUrl: `http://127.0.0.1:${rpcNumber}`, cookieFile, close, healthy: () => ready && !exited,
+          pid: child.pid, chain: options.chain, blockServicePort: peerBind ? p2pNumber : null };
       } catch (error) {
         checkAbort();
         if (error.code === 'DVC_CORE_PROCESS' && error.message.includes('does not match')) throw error;

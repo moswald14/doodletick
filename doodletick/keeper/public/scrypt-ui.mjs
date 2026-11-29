@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-import { mineScryptGpu } from './dvc-scrypt-miner.mjs';
+import { DVC_SCRYPT_GPU_PROFILES, mineScryptGpu } from './dvc-scrypt-miner.mjs';
 import { KEEPER_VAULT_STORAGE, localKeeperScope, dvcAddressBookKey, getDvcAddressBook, saveDvcRewardAddress } from './dvc-account-addresses.mjs';
 const $ = id => document.getElementById(id);
 const homeAssistant = document.documentElement.dataset.keeperHost === 'home-assistant';
@@ -11,7 +11,8 @@ let linkedReward = null, linkedState = 'checking', linkedRequest = null;
 const MEMPOOL_POLL_MS = 12000;
 const REQUEST_TIMEOUT_MS = 12000;
 const lines = [];
-const COMMANDS = new Set(['help', 'status', 'check node', 'check gpu', 'mine', 'stop', 'keep on', 'keep off', 'intensity eco', 'intensity balanced', 'clear']);
+const INTENSITY_COMMANDS = Object.keys(DVC_SCRYPT_GPU_PROFILES).map(name => 'intensity ' + name);
+const COMMANDS = new Set(['help', 'status', 'check node', 'check gpu', 'mine', 'stop', 'keep on', 'keep off', ...INTENSITY_COMMANDS, 'clear']);
 const RECEIVING_ADDRESS = /^[1-9A-HJ-NP-Za-km-z]{26,35}$/;
 const PAPER_KEY = /^[1-9A-HJ-NP-Za-km-z]{51,52}$/;
 const NETWORK_NAMES = { main: 'Doodleverse main network', test: 'Doodleverse testnet', regtest: 'local Doodleverse test network' };
@@ -489,6 +490,7 @@ async function run(checkOnly) {
   if (controller || !activePage || document.hidden || (!checkOnly && (checkingNode || checkingAddress || !connected))) return;
   if (!checkOnly && syncRewardContext()) return;
   const address = checkOnly ? null : readAddress(), intensity = $('intensity').value;
+  const batchSize = DVC_SCRYPT_GPU_PROFILES[intensity].batchSize;
   if (!checkOnly && !address) {
     log('ERROR', $('address-status').textContent);
     return;
@@ -507,13 +509,13 @@ async function run(checkOnly) {
       $('mining-status').textContent = checkOnly ? 'Checking Scrypt on your GPU…' :
         `Mining ${coinName()} block ${job.height}…${transactions ? ` Candidate includes ${transactions}.` : ''}`;
       const result = await mineScryptGpu({ header: Uint8Array.from(job.header.match(/../g), byte => parseInt(byte, 16)), target: job.target,
-        signal: current.signal, isVisible: () => !document.hidden, intensity, maxSeconds: 60, ...(checkOnly ? { maxCandidates: intensity === 'eco' ? 64 : 128 } : {}),
+        signal: current.signal, isVisible: () => !document.hidden, intensity, maxSeconds: 60, ...(checkOnly ? { maxCandidates: batchSize } : {}),
         onProgress: progress => { $('hashrate').textContent = Math.round(progress.attempts / Math.max(.001, progress.elapsedMs / 1000)).toLocaleString(); } });
       if (current.signal.aborted || (!checkOnly && syncRewardContext())) break;
       if (result.status === 'stopped') { $('mining-status').textContent = 'Mining stopped before the round completed. Press again to retry.'; log('GODDIT', 'GPU round stopped without a submission.'); break; }
       $('hashrate').textContent = Math.round(result.attempts / Math.max(.001, result.elapsedMs / 1000)).toLocaleString();
       if (checkOnly) {
-        if (!['found', 'exhausted'].includes(result.status) || result.attempts !== (intensity === 'eco' ? 64 : 128)) throw Error('The GPU check did not finish. No successful check was recorded.');
+        if (!['found', 'exhausted'].includes(result.status) || result.attempts !== batchSize) throw Error('The GPU check did not finish. No successful check was recorded.');
         $('mining-status').textContent = 'GPU Scrypt self-tests passed. Your GPU can run this miner.'; log('GODDIT', `GPU Scrypt self-tests passed; ${result.attempts} disposable candidates checked.`); break;
       }
       if (!result.attempts) throw Error('The GPU round ended before any mining work was completed.');
@@ -555,14 +557,14 @@ $('check-gpu').addEventListener('click', () => run(true));
 function submitCommand() {
   const raw = $('command-input').value; $('command-input').value = '';
   // No shell, arbitrary RPC, address or key arguments. Never echo rejected text.
-  const command = /^[a-z \t]{1,80}$/i.test(raw) ? raw.trim().toLowerCase().replace(/[ \t]+/g, ' ') : '';
+  const command = /^[a-z0-9 \t]{1,80}$/i.test(raw) ? raw.trim().toLowerCase().replace(/[ \t]+/g, ' ') : '';
   if (!COMMANDS.has(command)) { log('ERROR', 'Unknown command. Type help for the command list.'); return; }
   if (command === 'clear') { lines.length = 0; log('GODDIT', 'Console cleared.'); return; }
   log('GITTIT', command);
   if (document.hidden && !['help', 'status', 'stop', 'keep off'].includes(command)) { log('ERROR', 'Return to this tab before running that command.'); return; }
   if (controller && (command === 'mine' || command.startsWith('check ') || command.startsWith('intensity '))) { log('ERROR', 'Mining is busy. Stop the current round before running that command.'); return; }
   if (command === 'help') {
-    log('GODDIT', 'Commands: help · status · check node · check gpu · mine · stop · keep on · keep off · intensity eco · intensity balanced · clear.\nMine uses the receiving address above. Keep on never starts mining by itself.');
+    log('GODDIT', 'Commands: ' + Array.from(COMMANDS).join(' · ') + '.\nMine uses the receiving address above. Keep on never starts mining by itself.');
   } else if (command === 'status') {
     log('GODDIT', `${$('network').textContent}\nMining: ${controller ? 'running' : 'stopped'} · Scrypt · ${$('intensity').value} · Keep mining: ${$('keep-mining').checked ? 'on' : 'off'}.`);
   } else if (command === 'check node') {
@@ -572,7 +574,7 @@ function submitCommand() {
     if (!connected) log('ERROR', 'Connect your Doodleverse test node before mining. Use check node to check its connection.'); else run(false);
   } else if (command === 'stop') stop();
   else if (command === 'keep on' || command === 'keep off') setKeepMining(command === 'keep on');
-  else if (command === 'intensity eco' || command === 'intensity balanced') {
+  else if (INTENSITY_COMMANDS.includes(command)) {
     $('intensity').value = command.slice('intensity '.length); log('GODDIT', `GPU intensity is ${$('intensity').value}.`);
   }
 }

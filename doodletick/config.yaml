@@ -1,5 +1,5 @@
 name: Doodle Tick Keeper
-version: "0.19.8b"
+version: "0.19.9b"
 image: "ghcr.io/moswald14/doodletick-{arch}"
 slug: doodletick
 description: Creator vault, native DVC mining and payments, garden and direct peer arcade
@@ -34,6 +34,7 @@ options:
   dvc_node_enabled: true
   dvc_network: main
   dvc_listen: true
+  dvc_relay_enabled: false
   dvc_peers: []
   mozcorp_ai_enabled: false
   mozcorp_openai_model: gpt-5-mini
@@ -46,6 +47,7 @@ schema:
   dvc_node_enabled: bool
   dvc_network: "list(main|test|regtest)"
   dvc_listen: bool
+  dvc_relay_enabled: bool
   dvc_peers:
     - str
   mozcorp_ai_enabled: bool

@@ -91,15 +91,25 @@ namespace DoodleverseMiner
             Directory.CreateDirectory(runtime);
             Directory.CreateDirectory(script);
             string executable = Path.Combine(runtime, "deno.exe"), stubScript = Path.Combine(script, "mine-scrypt-cli.mjs");
+            string worker = Path.Combine(script, "scrypt-cpu-worker.mjs");
             try
             {
                 File.Copy(Assembly.GetExecutingAssembly().Location, executable);
                 File.WriteAllText(stubScript, "// Disposable argument wiring fixture only.");
+                File.WriteAllText(worker, "// Disposable worker path fixture only.");
                 ProcessStartInfo gpu = MinerCommand.Create(root, null, null, 0, 256, true, true);
                 Require(gpu.Arguments.Contains("--benchmark") && !gpu.Arguments.Contains("--allow-net") &&
                     !gpu.Arguments.Contains("--address") && !gpu.Arguments.Contains("--once"), "GPU check must run offline.");
                 Reject(() => MinerCommand.Create(root, Network.Find("regtest"), LocalAddress, 0, 128, false, false));
                 Reject(() => MinerCommand.Create(root, Network.Find("regtest"), LocalAddress, 4329, 999, false, false));
+                var cpu = MinerCommand.Create(root, null, null, 0, 128, true, false, MiningEngine.Cpu, 2);
+                Require(cpu.Arguments.Contains("--engine cpu --cpu-threads 2") && !cpu.Arguments.Contains("--batch") &&
+                    cpu.Arguments.Contains("\"--allow-read=" + worker + "\"") && !cpu.Arguments.Contains("--allow-net"),
+                    "CPU benchmark must use only its scoped worker file and run offline.");
+                var hybrid = MinerCommand.Create(root, Network.Find("regtest"), LocalAddress, 4329, 2048, false, false, MiningEngine.Hybrid, 4);
+                Require(hybrid.Arguments.Contains("--engine hybrid --batch 2048 --cpu-threads 4") &&
+                    hybrid.Arguments.Contains("--allow-net=127.0.0.1"), "Hybrid mode lost its selected batch or workers.");
+                Reject(() => MinerCommand.Create(root, null, null, 0, 1024, true, false, MiningEngine.Hybrid, 9));
                 var mine = MinerCommand.Create(root, Network.Find("regtest"), LocalAddress, 4329, 128, false, true);
                 using (var outputReady = new ManualResetEventSlim())
                 using (var errorReady = new ManualResetEventSlim())
@@ -132,6 +142,7 @@ namespace DoodleverseMiner
             {
                 File.Delete(executable);
                 File.Delete(stubScript);
+                File.Delete(worker);
                 Directory.Delete(runtime);
                 Directory.Delete(script);
                 Directory.Delete(native);
@@ -331,7 +342,7 @@ namespace DoodleverseMiner
         {
             string script = Path.Combine(Directory.GetCurrentDirectory(), "doodleverse-core", "windows", "mine-scrypt-cli.mjs");
             string[] expected = { "run", "--unstable-webgpu", "--no-config", "--no-lock", "--no-prompt", "--cached-only",
-                "--allow-net=127.0.0.1", script, "--stop-on-stdin", "--batch", "128", "--network", "regtest",
+                "--allow-net=127.0.0.1", script, "--stop-on-stdin", "--engine", "gpu", "--batch", "128", "--network", "regtest",
                 "--address", LocalAddress, "--keeper", "http://127.0.0.1:4329", "--once" };
             Require(args.Length == expected.Length, "Unexpected number of child arguments.");
             for (int index = 0; index < args.Length; index++)
@@ -354,6 +365,18 @@ namespace DoodleverseMiner
             Console.WriteLine("Passed embedded Windows executable and form icon checks.");
             CheckWalletBalance();
             Console.WriteLine("Passed read-only Keeper wallet total, precision, syncing, missing balance and cancellation checks.");
+            var engineRows = new Dictionary<string, double> {
+                { "pid_1_luid_0x0_0x1_phys_0_eng_0_engtype_3D", 28 },
+                { "pid_2_luid_0x0_0x1_phys_0_eng_0_engtype_3D", 42 },
+                { "pid_1_luid_0x0_0x1_phys_0_eng_1_engtype_Compute_0", 16 },
+                { "pid_1_luid_0x0_0x1_phys_0_eng_2_engtype_Compute_1", 51 },
+                { "pid_1_luid_0x0_0x1_phys_0_eng_3_engtype_Copy", 95 },
+            };
+            var all = GpuCounters.Summarize(engineRows, null);
+            var miner = GpuCounters.Summarize(engineRows, 1);
+            Require(all.ThreeD == 70 && all.Compute == 51 && miner.ThreeD == 28 && miner.Compute == 51,
+                "GPU activity must combine processes only on the same engine and report the busiest engine of each type.");
+            Console.WriteLine("Passed Windows GPU engine grouping and miner scope checks.");
             CheckProcess();
             Console.WriteLine("Passed Windows process argument, streaming output and stop checks.");
             return 0;

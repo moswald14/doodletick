@@ -4,7 +4,7 @@ Doodle Tick is an experimental creator vault, private arcade, shared mushroom ga
 
 ## Run and check a change
 
-Use Node.js 24 and Python 3.11 or newer for development checks. There are no application dependencies to install. Contract verification has separate pinned development dependencies.
+Use Node.js 24 and Python 3.11 or newer for development checks. The standalone web application runs with Node’s bundled modules. The Home Assistant internet relay and contract verification have separate pinned dependencies.
 
 ```sh
 node keeper/server.mjs

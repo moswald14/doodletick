@@ -1,3 +1,7 @@
+## 0.19.9b — Pi block relay and Windows hardware controls
+
+Home Assistant Keeper can advertise and serve the public mainnet block history through the existing Coin Node discovery network. The Windows miner offers GPU, CPU, or both and displays live 3D and Compute activity in a floating window.
+
 ## 0.19.8b — Mainnet sync upkeep and wallet totals
 
 Managed mainnet nodes periodically refresh the public peer directory and verify new starter blocks. Core keeps reconnecting to peers in the background. The Windows miner adds its own icon and refreshes the selected wallet’s confirmed balance from local Keeper.

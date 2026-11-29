@@ -6,6 +6,9 @@ import { DVC_SCRYPT_ALGORITHM, createScryptGpuSession, encodeScryptHeaderNonce, 
 
 const HEADER = Uint8Array.from({ length: 80 }, (_, i) => i), MAX_NONCE = 0xffffffff;
 const LOW = '0'.repeat(63) + '1', HIGH = 'f'.repeat(64), NONE = 0xffffffff;
+const MIB = 1024 * 1024;
+const defaultLimits = { maxBufferSize: 256 * MIB, maxStorageBufferBindingSize: 128 * MIB,
+  maxComputeWorkgroupsPerDimension: 65535, maxComputeInvocationsPerWorkgroup: 256, maxComputeWorkgroupSizeX: 256 };
 const nativeHash = header => scryptSync(header, header, 32, { N: 1024, r: 1, p: 1, maxmem: 1048576 });
 const targetFor = hash => Buffer.from(hash).reverse().toString('hex');
 const below = target => (BigInt('0x' + target) - 1n).toString(16).padStart(64, '0');
@@ -16,7 +19,7 @@ const turn = () => new Promise(resolve => setImmediate(resolve));
 // Node/OpenSSL Scrypt supplies mock readback. Real browser GPU self-tests remain
 // necessary to establish that a particular device executes the shader correctly.
 function fixture(options = {}) {
-  const stats = { adapters: 0, devices: 0, destroyed: 0, dispatches: [], buffers: [], phase: 'idle' };
+  const stats = { adapters: 0, devices: 0, destroyed: 0, dispatches: [], buffers: [], deviceRequests: [], phase: 'idle' };
   const doc = new EventTarget(); doc.visibilityState = 'visible';
   const page = new EventTarget(), lost = deferred(), entered = deferred();
   const device = Object.assign(new EventTarget(), {
@@ -25,6 +28,8 @@ function fixture(options = {}) {
     createShaderModule(desc) { stats.shader = desc.code; return { async getCompilationInfo() { return { messages: options.compileError ? [{ type: 'error', message: 'fixture failure' }] : [] }; } }; },
     createBindGroupLayout: desc => desc, createPipelineLayout: desc => desc,
     async createComputePipelineAsync(desc) { if (options.pipelineGate) { entered.resolve(); await options.pipelineGate; } return { entryPoint: desc.compute.entryPoint }; },
+    pushErrorScope(scope) { assert.equal(scope, 'out-of-memory'); },
+    async popErrorScope() { return options.outOfMemory ? Error('fixture allocation failure') : null; },
     createBuffer(desc) {
       const buffer = { size: desc.size, usage: desc.usage, bytes: new ArrayBuffer(desc.size > 4096 ? 0 : desc.size), destroyed: false, mapped: false,
         destroy() { this.destroyed = true; },
@@ -39,7 +44,7 @@ function fixture(options = {}) {
         copyBufferToBuffer(source, sourceOffset, target, targetOffset, size) { command.copy = { source, sourceOffset, target, targetOffset, size }; }, finish: () => command };
     },
     queue: {
-      async onSubmittedWorkDone() { stats.queueWaits = (stats.queueWaits || 0) + 1; },
+      async onSubmittedWorkDone() { stats.queueWaits = (stats.queueWaits || 0) + 1; await options.waitQueue?.(stats, entered); },
       writeBuffer(buffer, offset, input) { const bytes = ArrayBuffer.isView(input) ? new Uint8Array(input.buffer, input.byteOffset, input.byteLength) : new Uint8Array(input); new Uint8Array(buffer.bytes).set(bytes, offset); },
       submit(commands) {
         for (const command of commands) {
@@ -64,7 +69,16 @@ function fixture(options = {}) {
       },
     },
   });
-  const adapter = { info: { isFallbackAdapter: options.fallback ?? false }, async requestDevice() { stats.devices++; if (options.deviceGate) { entered.resolve(); await options.deviceGate; } options.beforeDevice?.(); return device; } };
+  const adapter = { info: { isFallbackAdapter: options.fallback ?? false },
+    limits: { ...defaultLimits, maxStorageBufferBindingSize: 256 * MIB, ...options.adapterLimits },
+    async requestDevice(request) {
+      stats.devices++;
+      stats.deviceRequests.push(request);
+      if (options.deviceGate) { entered.resolve(); await options.deviceGate; }
+      options.beforeDevice?.();
+      device.limits = { ...defaultLimits, ...request?.requiredLimits, ...options.deviceLimits };
+      return device;
+    } };
   if (options.legacyFallback !== undefined) { delete adapter.info; adapter.isFallbackAdapter = options.legacyFallback; }
   if (options.unknownFallback) delete adapter.info;
   const gpu = { async requestAdapter(request) { stats.adapters++; stats.preference = request; if (options.adapterGate) { entered.resolve(); await options.adapterGate; } return options.noAdapter ? null : adapter; } };
@@ -177,8 +191,8 @@ test('a one-bit target miss and an out-of-range candidate cannot become valid wo
   const badIndex = fixture({ candidate: () => 1 }); await assert.rejects(badIndex.run({ target: HIGH, maxCandidates: 1 }), /out-of-range/); badIndex.clean();
 });
 
-test('Eco and Balanced bound scratch memory, nonce batches and paced scheduling', async () => {
-  for (const [intensity, batch, minimumPause] of [['eco', 64, 90], ['balanced', 128, 30]]) {
+test('browser intensities bound scratch memory, nonce batches and paced scheduling', async () => {
+  for (const [intensity, batch, minimumPause] of [['eco', 64, 90], ['balanced', 128, 30], ['128mib', 1024, 30], ['256mib', 2048, 30]]) {
     const f = fixture(), started = performance.now(), result = await f.run({ intensity, maxCandidates: batch + 5 });
     assert.equal(result.status, 'exhausted'); assert.equal(result.attempts, batch + 5); assert.equal(result.nextNonce, batch + 5);
     assert.deepEqual(f.work().map(row => [row.nonce, row.count, row.groups]), [[0, batch, batch / 64], [batch, 5, 1]]);
@@ -188,18 +202,48 @@ test('Eco and Balanced bound scratch memory, nonce batches and paced scheduling'
   }
 });
 
-test('explicit command-line batches use the same validated GPU search with bounded scratch memory', async () => {
-  for (const batch of [128, 256, 512]) {
+test('explicit command-line batches request the required GPU limits and bound scratch memory', async () => {
+  for (const batch of [128, 256, 512, 1024, 2048]) {
     const f = fixture(), result = await f.run({ cliBatchSize: batch, maxCandidates: batch + 5 });
     assert.equal(result.attempts, batch + 5);
     assert.deepEqual(f.work().map(row => [row.nonce, row.count, row.groups]), [[0, batch, batch / 64], [batch, 5, 1]]);
     assert.equal(f.stats.buffers.find(buffer => buffer.size > 4096).size, batch * 128 * 1024);
+    assert.deepEqual(f.stats.deviceRequests, [batch > 1024 ? { requiredLimits: { maxStorageBufferBindingSize: 256 * MIB } } : undefined]);
     assert.deepEqual(f.stats.preference, { powerPreference: 'high-performance', forceFallbackAdapter: false });
     f.clean();
   }
   const f = fixture();
-  for (const invalid of [0, 64, 1024, '512']) await assert.rejects(f.run({ cliBatchSize: invalid }), /command-line GPU batch size/);
+  for (const invalid of [0, 64, 768, 4096, '512']) await assert.rejects(f.run({ cliBatchSize: invalid }), /command-line GPU batch size/);
   assert.equal(f.stats.adapters, 0);
+});
+
+test('a high-memory batch rejects inadequate limits or memory before any shader dispatch', async () => {
+  for (const adapterLimits of [{ maxStorageBufferBindingSize: 128 * MIB }, { maxBufferSize: 128 * MIB }, { maxComputeWorkgroupsPerDimension: 16 }]) {
+    const f = fixture({ adapterLimits });
+    await assert.rejects(f.run({ cliBatchSize: 2048 }), /adapter cannot support 256 MiB.*smaller batch/);
+    assert.equal(f.stats.devices, 0);
+    assert.equal(f.stats.buffers.length, 0);
+    assert.equal(f.stats.dispatches.length, 0);
+  }
+  const device = fixture({ deviceLimits: { maxStorageBufferBindingSize: 128 * MIB } });
+  await assert.rejects(device.run({ cliBatchSize: 2048 }), /device cannot support 256 MiB.*smaller batch/);
+  assert.equal(device.stats.dispatches.length, 0);
+  device.clean();
+  const allocation = fixture({ outOfMemory: true });
+  await assert.rejects(allocation.run({ cliBatchSize: 2048 }), /could not allocate 256 MiB.*fixture allocation failure/);
+  assert.equal(allocation.stats.dispatches.length, 0);
+  allocation.clean();
+});
+
+test('the largest batch can verify the last uint32 nonce without wrapping', async () => {
+  const f = fixture({ candidate: nonceRange => nonceRange.count - 1 });
+  const result = await f.run({ cliBatchSize: 2048, maxCandidates: 4096, startNonce: MAX_NONCE - 2047, target: HIGH });
+  assert.equal(result.status, 'found');
+  assert.equal(result.nonce, MAX_NONCE);
+  assert.equal(result.attempts, 2048);
+  assert.equal(result.nextNonce, null);
+  assert.deepEqual(f.work().map(row => [row.count, row.groups]), [[2048, 32]]);
+  f.clean();
 });
 
 test('a command-line mining session keeps one hardware device and validates every new header', async () => {
@@ -219,6 +263,31 @@ test('a command-line mining session keeps one hardware device and validates ever
     assert.equal(f.stats.devices, 1);
     assert.equal(f.stats.queueWaits, 15);
     assert.equal(f.stats.destroyed, 0);
+  } finally { session.close(); }
+  f.clean();
+});
+
+test('stopping a large GPU dispatch prevents the next session round from queuing work until it drains', async () => {
+  const queue = deferred(), controller = new AbortController();
+  const f = fixture({ waitQueue: async (stats, entered) => {
+    if (stats.phase === 'searching') { entered.resolve(); await queue.promise; }
+  } });
+  const session = createScryptGpuSession(f.environment);
+  const options = { header: HEADER, target: LOW, cliBatchSize: 2048, maxCandidates: 2048,
+    onProgress: event => { f.stats.phase = event.phase; } };
+  try {
+    const pending = session.mine({ ...options, signal: controller.signal });
+    await f.entered.promise;
+    controller.abort();
+    assert.equal((await pending).status, 'stopped');
+    assert.equal(f.work().length, 1);
+    const blocked = await session.mine({ ...options, maxSeconds: .03 });
+    assert.equal(blocked.attempts, 0);
+    assert.equal(f.stats.dispatches.length, 5);
+    queue.resolve();
+    assert.equal((await session.mine(options)).attempts, 2048);
+    assert.equal(f.work().length, 2);
+    assert.equal(f.stats.devices, 1);
   } finally { session.close(); }
   f.clean();
 });

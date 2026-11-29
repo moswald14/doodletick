@@ -7,10 +7,11 @@ export function parseCoreOptions(value) {
   const network = value.dvc_network ?? 'main';
   const peers = value.dvc_peers ?? [];
   const listen = value.dvc_listen ?? true;
-  if (typeof enabled !== 'boolean' || typeof listen !== 'boolean' || !['main', 'test', 'regtest'].includes(network)
+  const relay = value.dvc_relay_enabled ?? false;
+  if (typeof enabled !== 'boolean' || typeof listen !== 'boolean' || typeof relay !== 'boolean' || !['main', 'test', 'regtest'].includes(network)
     || !Array.isArray(peers) || peers.length > 8 || peers.some(peer => typeof peer !== 'string' || peer.length > 64)) throw Error('Review the Doodleverse node options.');
   // Unrelated app options (including provider credentials) are never returned.
-  return { enabled, network, peers, listen };
+  return { enabled, network, peers, listen, relay };
 }
 
 export async function readCoreOptions(file = '/data/options.json') {

@@ -4,9 +4,11 @@
 2. Start the Doodleverse Keeper on your PC. With the portable Keeper, run **Start-Doodleverse.cmd** from its folder.
 3. Open **Doodleverse-Miner.exe**. Paste your public DVC payout address, choose a saved one in **Wallet Manager**, or click **Open wallet backup** and choose your encrypted native DVC wallet JSON. The app checks the backup’s public address, network and public key, then fills in the payout address and network.
 4. Check the network and address. Leave **Keeper port** at **4329** for a default portable Keeper, or enter the port of your running local Keeper.
-5. Select **MINE NOW**. The output shows the GPU hash rate, block confirmations from Keeper and any errors. Select **Stop** to finish the run.
+5. Choose **GPU**, **CPU only**, or **GPU + CPU**, then select **MINE NOW**. The output shows the hash rates, block confirmations from Keeper and any errors. Select **Stop** to finish the run.
 
-**Check GPU** runs the Scrypt benchmark offline for up to 30 seconds. Try **Eco** first. All three batch sizes use the same Scrypt algorithm. Mining continues until stopped, or until Keeper accepts one block when **Stop after one accepted block** is selected.
+**Check hardware** runs the selected engine offline for up to 30 seconds. GPU memory settings span 16 to 256 MiB of Scrypt work space. In **GPU + CPU** mode, the GPU and up to eight CPU workers test separate sections of the same block's nonce range. Both engines use DVC’s Scrypt 1024/1/1 proof. Select **Stop after one accepted block** for a single-block run.
+
+**GPU activity** opens a small floating window. It shows live 3D and Compute engine use from Windows and the miner’s dedicated video memory when the driver reports it. The graph follows the miner process during a run. Clear **Miner only while running** to see other apps' activity alongside it.
 
 ## Wallet tools
 
@@ -31,4 +33,4 @@ Build on Windows with the .NET Framework compiler. Run this from the repository 
 .\doodleverse-core\windows\Build-Miner-Gui.ps1 -Test -Output .\dist\desktop\Doodleverse-Miner.exe
 ```
 
-The optional `-Test` checks the embedded icon, public balance lookups, address import and export, wallet catalog, and miner process with disposable fixtures. The finished executable and `Doodleverse-Paper-Wallet.html` belong at the root of the miner bundle, with `runtime\deno.exe` and `doodleverse-core\windows\mine-scrypt-cli.mjs` in their original folders. It uses the same headless WebGPU engine as the [command-line miner](COMMAND-LINE.md).
+The optional `-Test` checks the embedded icon, public balance lookups, address import and export, wallet catalog, GPU counter aggregation, and miner process with disposable fixtures. The finished executable and `Doodleverse-Paper-Wallet.html` belong at the root of the miner bundle. Keep `runtime\deno.exe`, the miner command and the two Scrypt CPU modules in their bundled locations. See the [command-line guide](COMMAND-LINE.md).

@@ -1,7 +1,6 @@
 # Doodleverse command-line miner for Windows
 
-Use a Windows PC with a WebGPU-capable graphics driver and a running Doodleverse
-Keeper. The miner connects to the Keeper on your PC. That Keeper’s Core node
+Use a Windows PC with a running Doodleverse Keeper. GPU modes use a WebGPU-capable graphics driver. The miner connects to the Keeper on your PC. That Keeper’s Core node
 gets block templates from its own mempool and synchronizes with full nodes.
 
 ## Start mining
@@ -20,17 +19,17 @@ The terminal prints hash rate, accepted blocks and payouts. **Ctrl+C** stops
 mining. Add `--once` to stop after an accepted block. A local Keeper at a
 different port can be selected with `--keeper http://127.0.0.1:PORT`.
 
-## Check your GPU
+## Check your hardware
 
 ```powershell
 .\Mine-Doodleverse.cmd --benchmark
-.\Mine-Doodleverse.cmd --benchmark --batch 256
+.\Mine-Doodleverse.cmd --benchmark --engine hybrid --batch 2048 --cpu-threads 2
+.\Mine-Doodleverse.cmd --benchmark --engine cpu --cpu-threads 2
 ```
 
-The 30-second benchmark uses the Scrypt kernel offline. Supported batches are
-128, 256 and 512. The default is 128. Batches change how the graphics card runs
-the same Scrypt 1024/1/1 algorithm. The miner keeps searching while the terminal
-is open and the PC is awake. GPU availability is required.
+The benchmark runs offline for up to 30 seconds. Choose `--engine gpu`, `--engine cpu`, or `--engine hybrid` on a mining command as well. GPU is the default. For CPU or hybrid, `--cpu-threads` selects 1 to 8 workers and defaults to 1. GPU and CPU workers in hybrid mode test separate nonce ranges.
+
+GPU batch sizes are 128, 256, 512, 1024 and 2048. They use 16, 32, 64, 128 and 256 MiB of Scrypt work space respectively. The Windows launcher selects DirectX 12 when no WebGPU backend is configured and uses the Windows-supplied DXC shader compiler when it is available. The selection applies to the miner process. DVC uses Scrypt 1024/1/1 on both engines. The miner keeps searching while the terminal is open and the PC is awake.
 
 The bundled Deno runtime runs the included source with network permission for
 `127.0.0.1`. The benchmark command runs with network permissions disabled.

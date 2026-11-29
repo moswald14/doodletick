@@ -3,14 +3,18 @@
 // p=1, dkLen=32). Algorithm steps follow RFC 7914 sections 3-6.
 // This module never starts on import and has no network, wallet or CPU-mining path.
 export const DVC_SCRYPT_ALGORITHM = 'scrypt';
-const PROFILES = Object.freeze({
+export const DVC_SCRYPT_GPU_PROFILES = Object.freeze({
   eco: Object.freeze({ batchSize: 64, restMs: 100, restFactor: 4, powerPreference: 'low-power' }),
   balanced: Object.freeze({ batchSize: 128, restMs: 40, restFactor: 1, powerPreference: 'high-performance' }),
+  '128mib': Object.freeze({ batchSize: 1024, restMs: 40, restFactor: 1, powerPreference: 'high-performance' }),
+  '256mib': Object.freeze({ batchSize: 2048, restMs: 40, restFactor: 1, powerPreference: 'high-performance' }),
 });
-export const DVC_SCRYPT_CLI_BATCHES = Object.freeze([128, 256, 512]);
+export const DVC_SCRYPT_CLI_BATCHES = Object.freeze([128, 256, 512, 1024, 2048]);
 const MAX_NONCE = 0xffffffff, MAX_SECONDS = 60, MAX_CANDIDATES = 1048576;
 const NONE = 0xffffffff, OUTPUT_BYTES = 36, PARAM_BYTES = 116, WORKGROUP_SIZE = 64;
-const SCRATCH_BYTES_PER_NONCE = 1024 * 128;
+const MIB = 1024 * 1024, DEFAULT_STORAGE_BINDING_SIZE = 128 * MIB;
+const SCRATCH_WORDS_PER_NONCE = 1024 * 32;
+const SCRATCH_BYTES_PER_NONCE = SCRATCH_WORDS_PER_NONCE * Uint32Array.BYTES_PER_ELEMENT;
 const USAGE = { MAP_READ: 1, COPY_SRC: 4, COPY_DST: 8, STORAGE: 128 };
 const HALT = Symbol('scrypt-gpu-round-ended');
 const hex = bytes => Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
@@ -222,7 +226,7 @@ fn work_hash(offset: u32, lane: u32) -> array<u32, 8> {
   for (var i = 0u; i < 20u; i++) { header[i] = params.words[i]; }
   header[19] = swap(swap(header[19]) + offset);
   let states = hmac_states(header); var x = initial_pbkdf(header, states);
-  let base = lane * 32768u;
+  let base = lane * ${SCRATCH_WORDS_PER_NONCE}u;
   for (var i = 0u; i < 1024u; i++) {
     for (var word = 0u; word < 32u; word++) { scratch[base + i * 32u + word] = x[word]; }
     x = block_mix(x);
@@ -242,14 +246,17 @@ fn meets_target(digest: array<u32, 8>) -> bool {
   }
   return true;
 }
-@compute @workgroup_size(64)
+@compute @workgroup_size(${WORKGROUP_SIZE})
 fn search(@builtin(global_invocation_id) id: vec3<u32>) {
-  if (id.x >= params.words[20]) { return; }
+  let lanes = arrayLength(&scratch) / ${SCRATCH_WORDS_PER_NONCE}u;
+  if (id.x >= params.words[20] || id.x >= lanes) { return; }
   if (meets_target(work_hash(id.x, id.x))) { atomicMin(&result.candidate, id.x); }
 }
 @compute @workgroup_size(1)
 fn self_test() {
-  let digest = work_hash(params.words[20], 0u);
+  let lanes = arrayLength(&scratch) / ${SCRATCH_WORDS_PER_NONCE}u;
+  if (lanes == 0u) { return; }
+  let digest = work_hash(params.words[20], lanes - 1u);
   for (var i = 0u; i < 8u; i++) { result.digest[i] = digest[i]; }
 }
 `;
@@ -263,10 +270,10 @@ export function mineScryptGpu(options, environment) {
   return mineScryptGpuRound(options, environment);
 }
 
-// A command-line invocation has one device lifetime even as job headers change.
-// Each round still runs the shader self-tests and verifies its own candidate.
+// Reuse the device across job headers while its limits support the chosen batch.
+// Each round runs the shader self-tests and verifies its own candidate.
 export function createScryptGpuSession(environment = {}) {
-  const session = { device: undefined, loss: undefined, onLoss: undefined };
+  const session = { device: undefined, loss: undefined, onLoss: undefined, submitted: undefined };
   let busy = false, closed = false;
   return {
     async mine(options) {
@@ -290,20 +297,31 @@ function gpuFailure(message, cause) {
   return Error(detail ? message + ' ' + detail : message, { cause });
 }
 
+function supportsGpuBatch(limits, scratchSize, groups) {
+  return limits?.maxBufferSize >= scratchSize && limits.maxStorageBufferBindingSize >= scratchSize &&
+    limits.maxComputeWorkgroupsPerDimension >= groups && limits.maxComputeInvocationsPerWorkgroup >= WORKGROUP_SIZE &&
+    limits.maxComputeWorkgroupSizeX >= WORKGROUP_SIZE;
+}
+
 async function mineScryptGpuRound({ header, target, startNonce, signal,
   isVisible = () => true, onProgress = () => {}, maxSeconds = MAX_SECONDS,
   maxCandidates = MAX_CANDIDATES, intensity = 'balanced', cliBatchSize } = {}, environment = {}, session) {
   checkHeader(header); checkTarget(target);
   if (typeof maxSeconds !== 'number' || !Number.isFinite(maxSeconds) || maxSeconds <= 0 || maxSeconds > MAX_SECONDS) throw Error('A Scrypt GPU round must last at most 60 seconds.');
   if (!Number.isSafeInteger(maxCandidates) || maxCandidates < 1 || maxCandidates > MAX_CANDIDATES) throw Error('A Scrypt GPU round may search at most 1,048,576 candidates.');
-  if (typeof intensity !== 'string' || !has(PROFILES, intensity)) throw Error('Choose eco or balanced Scrypt GPU intensity.');
-  if (cliBatchSize !== undefined && !DVC_SCRYPT_CLI_BATCHES.includes(cliBatchSize)) throw Error('Choose a command-line GPU batch size of 128, 256, or 512.');
+  if (typeof intensity !== 'string' || !has(DVC_SCRYPT_GPU_PROFILES, intensity)) throw Error('Choose a supported Scrypt GPU intensity.');
+  if (cliBatchSize !== undefined && !DVC_SCRYPT_CLI_BATCHES.includes(cliBatchSize)) {
+    throw Error('Choose a command-line GPU batch size from ' + DVC_SCRYPT_CLI_BATCHES.join(', ') + '.');
+  }
   if (typeof isVisible !== 'function' || typeof onProgress !== 'function') throw Error('Invalid Scrypt mining callbacks.');
   if (signal !== undefined && !(signal instanceof AbortSignal)) throw Error('Invalid Scrypt cancellation signal.');
   const fixedHeader = new Uint8Array(header);
   const profile = cliBatchSize === undefined
-    ? PROFILES[intensity]
+    ? DVC_SCRYPT_GPU_PROFILES[intensity]
     : { batchSize: cliBatchSize, restMs: 0, restFactor: 0, powerPreference: 'high-performance' };
+  const scratchSize = profile.batchSize * SCRATCH_BYTES_PER_NONCE;
+  const groups = Math.ceil(profile.batchSize / WORKGROUP_SIZE);
+  const unsupported = surface => Error(`The WebGPU ${surface} cannot support ${scratchSize / MIB} MiB of scratch memory for the selected batch. Choose a smaller batch.`);
   let nextNonce = checkNonce(startNonce ?? new DataView(fixedHeader.buffer).getUint32(76, true));
   const gpu = has(environment, 'gpu') ? environment.gpu : globalThis.navigator?.gpu;
   const doc = has(environment, 'document') ? environment.document : globalThis.document;
@@ -346,23 +364,51 @@ async function mineScryptGpuRound({ header, target, startNonce, signal,
     timer = setTimeout(() => finish('exhausted'), maxSeconds * 1000);
     progress('preparing');
     if (session) session.onLoss = finish;
-    if (!device) {
+    // A timed-out round can leave a dispatch on the GPU. Drain it before a
+    // reused session submits any more work.
+    if (session?.submitted) await active(session.submitted);
+    if (!device || !supportsGpuBatch(device.limits, scratchSize, groups)) {
       const adapter = await active(gpu.requestAdapter({ powerPreference: profile.powerPreference, forceFallbackAdapter: false }));
       if (!adapter) throw Error('No WebGPU adapter is available. No CPU miner was started.');
       if ((adapter.info?.isFallbackAdapter ?? adapter.isFallbackAdapter) !== false) throw Error('A hardware WebGPU adapter could not be confirmed. Software fallback mining is disabled.');
-      device = await active(adapter.requestDevice(), destroy);
+      if (!supportsGpuBatch(adapter.limits, scratchSize, groups)) throw unsupported('adapter');
+      if (session?.device) {
+        session.device = undefined;
+        destroy(device);
+        device = undefined;
+      }
+      try {
+        // The largest batch fits the default buffer limit. Only the storage
+        // binding needs a larger limit than the default.
+        const request = scratchSize > DEFAULT_STORAGE_BINDING_SIZE
+          ? adapter.requestDevice({ requiredLimits: { maxStorageBufferBindingSize: scratchSize } })
+          : adapter.requestDevice();
+        device = await active(request, destroy);
+      } catch (error) {
+        if (error === HALT) throw error;
+        throw gpuFailure(`Could not prepare a WebGPU device for the ${scratchSize / MIB} MiB batch. Choose a smaller batch if the problem persists.`, error);
+      }
       if (session) session.device = device;
+      const acquired = device;
       const lost = details => {
         const error = gpuFailure('The Scrypt GPU device was lost. Restart mining to try again.', details);
-        if (session) { session.loss = error; session.onLoss?.(error); }
+        if (session) {
+          if (session.device !== acquired) return;
+          session.loss = error; session.onLoss?.(error);
+        }
         else finish(error);
       };
       device.lost.then(lost, lost);
     }
     device.addEventListener('uncapturederror', gpuError);
-    const scratchSize = profile.batchSize * SCRATCH_BYTES_PER_NONCE;
-    if (scratchSize > Math.min(device.limits?.maxBufferSize ?? Infinity, device.limits?.maxStorageBufferBindingSize ?? Infinity)) {
-      throw Error('The WebGPU device cannot allocate the selected batch size. Choose a smaller batch.');
+    if (!supportsGpuBatch(device.limits, scratchSize, groups)) throw unsupported('device');
+    const allocate = (size, usage) => { const buffer = device.createBuffer({ size, usage }); buffers.push(buffer); return buffer; };
+    device.pushErrorScope('out-of-memory');
+    let scratch;
+    try { scratch = allocate(scratchSize, USAGE.STORAGE); }
+    finally {
+      const allocationError = await active(device.popErrorScope());
+      if (allocationError) throw gpuFailure(`The GPU could not allocate ${scratchSize / MIB} MiB of scratch memory. Choose a smaller batch.`, allocationError);
     }
     const shader = device.createShaderModule({ label: 'DVC Scrypt 1024/1/1', code: SHADER });
     const compilation = await active(shader.getCompilationInfo());
@@ -379,11 +425,9 @@ async function mineScryptGpuRound({ header, target, startNonce, signal,
     }
     const testPipeline = await pipeline('self_test');
     const searchPipeline = await pipeline('search');
-    const allocate = (size, usage) => { const buffer = device.createBuffer({ size, usage }); buffers.push(buffer); return buffer; };
     const params = allocate(PARAM_BYTES, USAGE.STORAGE | USAGE.COPY_DST);
     const output = allocate(OUTPUT_BYTES, USAGE.STORAGE | USAGE.COPY_SRC | USAGE.COPY_DST);
     const readback = allocate(OUTPUT_BYTES, USAGE.MAP_READ | USAGE.COPY_DST);
-    const scratch = allocate(scratchSize, USAGE.STORAGE);
     const group = device.createBindGroup({ layout, entries: [{ binding: 0, resource: { buffer: params } },
       { binding: 1, resource: { buffer: output } }, { binding: 2, resource: { buffer: scratch } }] });
     async function dispatch(pipeline, input, groups) {
@@ -394,7 +438,10 @@ async function mineScryptGpuRound({ header, target, startNonce, signal,
       encoder.copyBufferToBuffer(output, 0, readback, 0, OUTPUT_BYTES);
       checkpoint(); device.queue.submit([encoder.finish()]);
       try {
-        if (session) await active(device.queue.onSubmittedWorkDone());
+        if (session) {
+          session.submitted = device.queue.onSubmittedWorkDone().finally(() => { session.submitted = undefined; });
+          await active(session.submitted);
+        }
         await active(readback.mapAsync(1));
         try { return readback.getMappedRange().slice(0); } finally { readback.unmap(); }
       } catch (error) {

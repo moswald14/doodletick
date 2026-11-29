@@ -19,7 +19,9 @@ namespace DoodleverseMiner
         private readonly TextBox address = new TextBox();
         private readonly ComboBox network = new ComboBox();
         private readonly NumericUpDown keeperPort = new NumericUpDown();
+        private readonly ComboBox engine = new ComboBox();
         private readonly ComboBox batch = new ComboBox();
+        private readonly NumericUpDown cpuThreads = new NumericUpDown();
         private readonly CheckBox once = new CheckBox { Text = "Stop after one accepted block", AutoSize = true };
         private readonly Button open = new Button { Text = "&Open wallet backup…", AutoSize = true, AccessibleName = "Open wallet backup" };
         private readonly Button wallets = new Button { Text = "&Wallet Manager…", AutoSize = true };
@@ -27,7 +29,8 @@ namespace DoodleverseMiner
         private readonly Button paperMaker = new Button { Text = "&Paper wallet maker", AutoSize = true };
         private readonly Button start = new Button { Text = "&MINE NOW", AutoSize = true, AccessibleName = "Mine now" };
         private readonly Button stop = new Button { Text = "&Stop", AutoSize = true };
-        private readonly Button benchmark = new Button { Text = "Check &GPU", AutoSize = true };
+        private readonly Button benchmark = new Button { Text = "Check &hardware", AutoSize = true };
+        private readonly Button activity = new Button { Text = "GPU &activity", AutoSize = true, Margin = new Padding(2, 24, 3, 3) };
         private readonly Label walletAmount = new Label { AutoSize = true };
         private readonly Label walletBalanceDetail = new Label { AutoSize = true, Margin = new Padding(0, 0, 0, 3) };
         private readonly Label status = new Label { AutoSize = true, Padding = new Padding(0, 8, 0, 8) };
@@ -41,6 +44,7 @@ namespace DoodleverseMiner
         private PayoutAddress balancePayout;
         private int balancePort;
         private Process miner;
+        private GpuActivityWindow activityWindow;
         private bool importing, stopRequested, closeWhenStopped;
 
         internal MinerWindow()
@@ -49,8 +53,8 @@ namespace DoodleverseMiner
             using (var iconFile = typeof(MinerWindow).Assembly.GetManifestResourceStream("Doodleverse-Miner.ico"))
                 Icon = applicationIcon = new Icon(iconFile);
             StartPosition = FormStartPosition.CenterScreen;
-            Size = new Size(790, 710);
-            MinimumSize = new Size(650, 620);
+            Size = new Size(790, 760);
+            MinimumSize = new Size(650, 650);
             AutoScaleMode = AutoScaleMode.Dpi;
             Font = new Font("Segoe UI", 10F);
             BackColor = Color.FromArgb(246, 241, 248);
@@ -64,7 +68,7 @@ namespace DoodleverseMiner
                 Text = "Doodleverse GPU Miner", AutoSize = true,
                 Font = new Font("Segoe UI", 21F, FontStyle.Bold)
             });
-            header.Controls.Add(new Label { Text = "Mine DVC with your graphics card.", AutoSize = true,
+            header.Controls.Add(new Label { Text = "Mine DVC with your GPU, CPU, or both.", AutoSize = true,
                 ForeColor = Color.FromArgb(223, 204, 229) });
 
             address.Dock = DockStyle.Fill;
@@ -86,11 +90,20 @@ namespace DoodleverseMiner
             keeperPort.Value = 4329;
             keeperPort.Width = 93;
             keeperPort.AccessibleName = "Local Keeper port";
+            engine.DropDownStyle = ComboBoxStyle.DropDownList;
+            engine.AccessibleName = "Mining engine";
+            engine.Items.AddRange(new object[] { "GPU", "GPU + CPU", "CPU only" });
+            engine.SelectedIndex = 0;
+            engine.Width = 120;
             batch.DropDownStyle = ComboBoxStyle.DropDownList;
-            batch.AccessibleName = "GPU batch size";
-            batch.Items.AddRange(new object[] { "Eco · 128", "Balanced · 256", "High · 512" });
+            batch.AccessibleName = "GPU Scrypt scratch memory";
+            batch.Items.AddRange(new object[] { "Eco · 16 MiB", "Balanced · 32 MiB", "High · 64 MiB", "128 MiB", "256 MiB" });
             batch.SelectedIndex = 0;
-            batch.Width = 128;
+            batch.Width = 158;
+            cpuThreads.Minimum = cpuThreads.Value = 1;
+            cpuThreads.Maximum = MinerCommand.MaxCpuThreads;
+            cpuThreads.Width = 94;
+            cpuThreads.AccessibleName = "CPU workers";
 
             var payout = new TableLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, ColumnCount = 2 };
             payout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
@@ -104,8 +117,12 @@ namespace DoodleverseMiner
             var options = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, WrapContents = true };
             options.Controls.Add(ControlGroup("Network", network));
             options.Controls.Add(ControlGroup("Keeper port", keeperPort));
-            options.Controls.Add(ControlGroup("GPU batch", batch));
-            var help = new Label { AutoSize = true, Text = "Start Keeper on this PC before mining. The GPU check works offline.",
+            var hardware = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, WrapContents = true };
+            hardware.Controls.Add(ControlGroup("Engine", engine));
+            hardware.Controls.Add(ControlGroup("GPU memory", batch));
+            hardware.Controls.Add(ControlGroup("CPU workers", cpuThreads));
+            hardware.Controls.Add(activity);
+            var help = new Label { AutoSize = true, Text = "Start Keeper before mining. Check hardware runs offline.",
                 ForeColor = Color.FromArgb(78, 62, 87), Padding = new Padding(2, 0, 0, 1) };
             var walletTools = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, WrapContents = true };
             walletTools.Controls.AddRange(new Control[] { wallets, keeperWallet, paperMaker });
@@ -143,19 +160,20 @@ namespace DoodleverseMiner
             log.ForeColor = Color.FromArgb(249, 237, 250);
             log.AccessibleName = "Miner output and errors";
 
-            var body = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 9, Padding = new Padding(15) };
+            var body = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 10, Padding = new Padding(15) };
             body.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            for (int index = 0; index < 8; index++) body.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            for (int index = 0; index < 9; index++) body.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             body.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             body.Controls.Add(payout, 0, 0);
             body.Controls.Add(walletTools, 0, 1);
             body.Controls.Add(walletBalancePanel, 0, 2);
             body.Controls.Add(options, 0, 3);
-            body.Controls.Add(help, 0, 4);
-            body.Controls.Add(actions, 0, 5);
-            body.Controls.Add(status, 0, 6);
-            body.Controls.Add(new Label { Text = "Miner output", AutoSize = true, Font = new Font(Font, FontStyle.Bold) }, 0, 7);
-            body.Controls.Add(log, 0, 8);
+            body.Controls.Add(hardware, 0, 4);
+            body.Controls.Add(help, 0, 5);
+            body.Controls.Add(actions, 0, 6);
+            body.Controls.Add(status, 0, 7);
+            body.Controls.Add(new Label { Text = "Miner output", AutoSize = true, Font = new Font(Font, FontStyle.Bold) }, 0, 8);
+            body.Controls.Add(log, 0, 9);
             var root = new TableLayoutPanel { ColumnCount = 1, RowCount = 2, Dock = DockStyle.Fill };
             root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -170,6 +188,8 @@ namespace DoodleverseMiner
             paperMaker.Click += (sender, args) => OpenPaperMaker();
             start.Click += (sender, args) => StartMiner(false);
             benchmark.Click += (sender, args) => StartMiner(true);
+            activity.Click += (sender, args) => OpenGpuActivity();
+            engine.SelectedIndexChanged += (sender, args) => UpdateControls();
             stop.Click += (sender, args) => RequestStop();
             stopTimer.Tick += (sender, args) => {
                 stopTimer.Stop();
@@ -204,9 +224,22 @@ namespace DoodleverseMiner
         private void UpdateControls()
         {
             bool idle = miner == null && !importing;
-            address.Enabled = network.Enabled = keeperPort.Enabled = batch.Enabled = once.Enabled = idle;
+            address.Enabled = network.Enabled = keeperPort.Enabled = engine.Enabled = once.Enabled = idle;
+            batch.Enabled = idle && (MiningEngine)engine.SelectedIndex != MiningEngine.Cpu;
+            cpuThreads.Enabled = idle && (MiningEngine)engine.SelectedIndex != MiningEngine.Gpu;
             open.Enabled = wallets.Enabled = start.Enabled = benchmark.Enabled = idle;
             stop.Enabled = miner != null && !stopRequested;
+        }
+
+        private void OpenGpuActivity()
+        {
+            if (activityWindow != null && !activityWindow.IsDisposed)
+            {
+                activityWindow.Activate();
+                return;
+            }
+            activityWindow = new GpuActivityWindow(() => miner == null || miner.HasExited ? (int?)null : miner.Id) { Icon = Icon };
+            activityWindow.Show(this);
         }
 
         private async void ChooseBackup(object sender, EventArgs args)
@@ -355,10 +388,11 @@ namespace DoodleverseMiner
             try
             {
                 var selected = (Network)network.SelectedItem;
+                var selectedEngine = (MiningEngine)engine.SelectedIndex;
                 var command = MinerCommand.Create(AppDomain.CurrentDomain.BaseDirectory, selected, address.Text.Trim(),
-                    (int)keeperPort.Value, MinerCommand.Batches[batch.SelectedIndex], checkOnly, once.Checked);
-                status.Text = checkOnly ? "Checking the GPU…" : "Starting Scrypt GPU mining…";
-                AppendLog(checkOnly ? "Starting the offline GPU check." : "Starting Scrypt on the " + selected.Label + ".");
+                    (int)keeperPort.Value, MinerCommand.Batches[batch.SelectedIndex], checkOnly, once.Checked, selectedEngine, (int)cpuThreads.Value);
+                status.Text = checkOnly ? "Checking hardware…" : "Starting Scrypt mining…";
+                AppendLog(checkOnly ? "Starting the offline " + engine.Text + " check." : "Starting Scrypt on the " + selected.Label + ".");
                 child = Process.Start(command);
                 if (child == null) throw new InvalidOperationException();
                 miner = child;
@@ -374,8 +408,8 @@ namespace DoodleverseMiner
                     return child.ExitCode;
                 });
                 ReadLogs();
-                if (exit == 0) status.Text = checkOnly ? "GPU check finished." : "Mining finished.";
-                else if (exit == 130 && stopRequested) status.Text = checkOnly ? "GPU check stopped." : "Mining stopped.";
+                if (exit == 0) status.Text = checkOnly ? "Hardware check finished." : "Mining finished.";
+                else if (exit == 130 && stopRequested) status.Text = checkOnly ? "Hardware check stopped." : "Mining stopped.";
                 else status.Text = "Miner exited with code " + exit + ". See the output below.";
             }
             catch (InvalidDataException error) { status.Text = error.Message; }
@@ -462,6 +496,7 @@ namespace DoodleverseMiner
         {
             if (disposing)
             {
+                if (activityWindow != null) activityWindow.Dispose();
                 CancelWalletBalance();
                 balanceTimer.Dispose();
                 logTimer.Dispose();

@@ -6,12 +6,13 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { b64, deriveKey, encryptVault, newIdentity, random } from '../public/core.mjs';
+import { DVC_SCRYPT_GPU_PROFILES } from '../public/dvc-scrypt-miner.mjs';
 import { encryptWallet, privateKeyIdentity, WALLET_NETWORKS } from '../public/scrypt-wallet-core.mjs';
 import { KEEPER_VAULT_STORAGE, localKeeperScope, dvcAddressBookKey, getDvcAddressBook, saveDvcRewardAddress } from '../public/dvc-account-addresses.mjs';
 
 const html = readFileSync(new URL('../public/scrypt.html', import.meta.url), 'utf8');
 const source = readFileSync(new URL('../public/scrypt-ui.mjs', import.meta.url), 'utf8');
-const minerImport = "import { mineScryptGpu } from './dvc-scrypt-miner.mjs';";
+const minerImport = "import { DVC_SCRYPT_GPU_PROFILES, mineScryptGpu } from './dvc-scrypt-miner.mjs';";
 const addressBookImport = "import { KEEPER_VAULT_STORAGE, localKeeperScope, dvcAddressBookKey, getDvcAddressBook, saveDvcRewardAddress } from './dvc-account-addresses.mjs';";
 assert.equal(source.split(minerImport).length, 2, 'The fixture replaces exactly the declared miner import.');
 assert.equal(source.split(addressBookImport).length, 2, 'The fixture binds the shipped address book to its local storage.');
@@ -118,7 +119,7 @@ function fixture({ connected = true, serverHook, candidate = { transactionCount:
     getItem(key) { storageReads.push(key); return storage.get(key) ?? null; },
     setItem: (key, value) => storage.set(key, value),
   };
-  const context = vm.createContext({ document: doc, window: win, fetch: fetchImpl, mineScryptGpu,
+  const context = vm.createContext({ document: doc, window: win, fetch: fetchImpl, mineScryptGpu, DVC_SCRYPT_GPU_PROFILES,
     Uint8Array, AbortController, AbortSignal, DOMException, location: { hash }, localStorage,
     Blob,
     URL: {
@@ -741,8 +742,7 @@ test('a disconnected or rejected node disables MINE NOW and cannot be bypassed b
   } finally { await f.cleanup(); }
 });
 
-for (const intensity of ['eco', 'balanced']) test(`${intensity} GPU check rejects timeout, incomplete work and stopped/unknown results`, async () => {
-  const batch = intensity === 'eco' ? 64 : 128;
+for (const [intensity, batch] of [['eco', 64], ['balanced', 128], ['128mib', 1024], ['256mib', 2048]]) test(`${intensity} GPU check rejects timeout, incomplete work and stopped/unknown results`, async () => {
   for (const result of [exhausted(0), exhausted(batch - 1), { ...exhausted(batch), status: 'stopped' }, { ...exhausted(batch), status: 'unknown' }]) {
     const f = fixture({ connected: false });
     try {
@@ -756,8 +756,8 @@ for (const intensity of ['eco', 'balanced']) test(`${intensity} GPU check reject
   }
 });
 
-for (const [intensity, status] of [['eco', 'found'], ['balanced', 'exhausted']]) test(`${intensity} completed GPU check reports success without requesting or submitting a block`, async () => {
-  const f = fixture({ connected: false }), batch = intensity === 'eco' ? 64 : 128;
+for (const [intensity, batch, status] of [['eco', 64, 'found'], ['balanced', 128, 'exhausted'], ['128mib', 1024, 'exhausted'], ['256mib', 2048, 'found']]) test(`${intensity} completed GPU check reports success without requesting or submitting a block`, async () => {
+  const f = fixture({ connected: false });
   try {
     await f.ready(); f.field('intensity').value = intensity; f.repeat(true); f.click('check-gpu'); await f.until(() => f.miners.length === 1);
     assert.deepEqual(f.miners[0].options.header, new Uint8Array(80)); assert.equal(f.miners[0].options.maxCandidates, batch);
@@ -788,7 +788,9 @@ test('typing a command stays inert until the shared Run/Enter form submission', 
 test('help, status, intensity and Keep commands use the visible settings without starting work', async () => {
   const f = fixture();
   try {
-    await f.ready(); f.command(' \t HELP  '); assert.match(f.field('console').textContent, /Commands: help.*check node.*keep off.*intensity balanced.*clear/);
+    await f.ready(); f.command(' \t HELP  '); assert.match(f.field('console').textContent, /Commands: help.*check node.*keep off.*intensity balanced.*intensity 128mib.*intensity 256mib.*clear/);
+    assert.match(html, /<option value="128mib">128 MiB.*<option value="256mib">256 MiB/);
+    f.command('intensity 256mib'); assert.equal(f.field('intensity').value, '256mib');
     f.command('  InTensity\tBalanced '); assert.equal(f.field('intensity').value, 'balanced');
     f.command('KeEp\tON'); assert.equal(f.field('keep-mining').checked, true);
     f.command('status'); assert.match(f.field('console').textContent, /Mining: stopped.*balanced.*Keep mining: on/);

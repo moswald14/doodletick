@@ -1,4 +1,6 @@
-# Doodle Tick · 0.19.8b
+# Doodle Tick · 0.19.9b
+
+**0.19.9b adds a Pi-hosted public block relay and a Windows GPU + CPU miner.** Enable the mainnet block relay in Home Assistant to let compatible Keepers discover the Pi over the internet. The Windows miner can run GPU, CPU, or both, with up to 256 MiB of GPU scratch memory and a floating 3D and Compute activity window.
 
 **0.19.8b keeps the Doodleverse peer directory current while Keeper runs.** Mainnet nodes check for starter blocks and published peers every five minutes. The Windows miner shows the confirmed total for the selected address, with matured funds and maturing rewards shown separately.
 

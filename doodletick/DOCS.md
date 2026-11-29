@@ -1,4 +1,4 @@
-# Doodle Tick Keeper 0.19.8b for Home Assistant
+# Doodle Tick Keeper 0.19.9b for Home Assistant
 
 This app keeps a local room directory, signed witness, shared mushroom garden and Doodleverse Core node online. It serves the creator vault, file library, arcade, color clock, native wallet and GPU miner through Home Assistant's authenticated Web UI. Your computer performs GPU mining; the Home Assistant node validates blocks and payments.
 
@@ -35,9 +35,12 @@ The app bundles Core with its wallet disabled. Default options enable the node o
 | `dvc_node_enabled` | `true` | Start the bundled validating node with Keeper. |
 | `dvc_network` | `main` | Select main, test or disposable regtest. Networks have separate histories and addresses. |
 | `dvc_listen` | `true` | Allow the node to listen for blockchain peers inside the app. |
+| `dvc_relay_enabled` | `false` | Publish this mainnet node’s public blocks through the internet relay. |
 | `dvc_peers` | `[]` | Up to eight explicitly configured peer IP:port entries, using this exact Doodleverse chain. |
 
 The **TCP 38474** host mapping is optional and disabled by default. Enable it in the app's Network settings only when you want reachable nodes to connect to this mainnet node. The Windows miner can connect to the Home Assistant LAN address and this mapped port; a private address reaches only devices with a route to that LAN. Home Assistant Cloud HTTPS serves the web interface and does not tunnel blockchain peer traffic.
+
+Turn on **`dvc_relay_enabled`** in the Keeper app's Configuration to serve public mainnet blocks over an outbound internet relay. Keep **Start on boot** and **Watchdog** enabled for continuous service. People can open Doodleverse Coin Node on Windows, select **Main**, and enable **Find Keepers on the internet** to discover the Pi and verify its blocks. The app keeps the relay's identity in its persistent data directory. The relay uses a filtered connection to the native block service inside Keeper.
 
 On mainnet startup, the app reads the [Doodleverse peer directory](https://moswald14.github.io/doodletick/network.json). With `dvc_peers` empty, Core dials the listed public peers. Manually configured peers take priority. Core validates the published starter blocks and uses peer connections for ongoing sync. When there is no reachable peer, mining may remain unavailable. RPC stays authenticated on the app’s loopback. See [the native node guide](../doodleverse-core/README.md) to provide a reachable peer.
 

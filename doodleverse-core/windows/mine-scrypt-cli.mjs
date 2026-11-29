@@ -1,31 +1,40 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import { DVC_SCRYPT_CLI_BATCHES, createScryptGpuSession } from '../../keeper/public/dvc-scrypt-miner.mjs';
 import { SCRYPT_NETWORKS } from '../../keeper/dvc-scrypt-protocol.mjs';
+import { CPU_WORKER_CANDIDATES, DEFAULT_CPU_THREADS, MAX_CPU_THREADS, mineScryptCpu } from './scrypt-cpu-round.mjs';
 
 const DEFAULT_KEEPER = 'http://127.0.0.1:4329';
 const REQUEST_TIMEOUT = 12000;
 const REPLY_LIMIT = 8192;
 const RETRY_MS = 2000;
 const BENCHMARK_SECONDS = 30;
+const HYBRID_GPU_NONCES = 1_048_576;
 const ATOMS_PER_DVC = 100000000n;
 const MAX_ATOMS = Number(21000000n * ATOMS_PER_DVC);
 const RECEIVING_ADDRESS = /^[1-9A-HJ-NP-Za-km-z]{26,35}$/;
 const HEX256 = /^[0-9a-f]{64}$/;
+const BACKENDS = Object.freeze({ gpu: 'webgpu', cpu: 'cpu', hybrid: 'hybrid' });
+const GPU_BATCHES = DVC_SCRYPT_CLI_BATCHES.join('|');
+const GPU_BATCH_ERROR = 'Choose a GPU batch size with --batch ' + GPU_BATCHES + '.';
+const CPU_THREADS_ERROR = 'Choose a whole number from 1 to ' + MAX_CPU_THREADS + ' for --cpu-threads.';
 const values = new Map([
   ['--network', 'network'], ['--address', 'address'], ['--keeper', 'keeper'], ['--batch', 'batchSize'],
+  ['--engine', 'engine'], ['--cpu-threads', 'cpuThreads'],
 ]);
 const switches = new Map([['--benchmark', 'benchmark'], ['--once', 'once'], ['--stop-on-stdin', 'stopOnStdin'], ['--help', 'help'], ['-h', 'help']]);
 
-const helpText = `Doodleverse Scrypt GPU command-line miner
+const helpText = `Doodleverse Scrypt command-line miner
 
-Mine to a public address:
+Mine to a public address
   --network main|test|regtest --address ADDRESS [--once]
-  [--keeper http://127.0.0.1:PORT] [--batch 128|256|512]
+  [--keeper http://127.0.0.1:PORT] [--engine gpu|cpu|hybrid]
+  [--batch ${GPU_BATCHES}] [--cpu-threads 1-${MAX_CPU_THREADS}]
 
-Benchmark GPU hashing:
-  --benchmark [--batch 128|256|512]
+Benchmark offline
+  --benchmark [--engine gpu|cpu|hybrid] [--batch ${GPU_BATCHES}] [--cpu-threads 1-${MAX_CPU_THREADS}]
 
-Default Keeper is ${DEFAULT_KEEPER}. Default batch size is 128.
+Default Keeper is ${DEFAULT_KEEPER}. Default engine is gpu with batch size 128.
+Use --batch with gpu or hybrid. Use --cpu-threads with cpu or hybrid, which default to one CPU worker.
 Use Ctrl+C to stop. A benchmark runs for up to 30 seconds.
 Use --stop-on-stdin to let a launcher stop the miner by closing its input pipe.
 `;
@@ -37,7 +46,7 @@ function keeperOrigin(value) {
 }
 
 export function parseScryptCliArgs(args) {
-  const options = { keeper: DEFAULT_KEEPER, batchSize: 128, benchmark: false, once: false, stopOnStdin: false, help: false };
+  const options = { keeper: DEFAULT_KEEPER, engine: 'gpu', batchSize: 128, benchmark: false, once: false, stopOnStdin: false, help: false };
   const seen = new Set();
   for (let i = 0; i < args.length; i++) {
     const flag = args[i], key = switches.get(flag) ?? values.get(flag);
@@ -50,13 +59,21 @@ export function parseScryptCliArgs(args) {
       options[key] = value;
     }
   }
+  if (!Object.hasOwn(BACKENDS, options.engine)) throw Error('Choose --engine gpu, cpu, or hybrid.');
   if (typeof options.batchSize === 'string') {
-    if (!DVC_SCRYPT_CLI_BATCHES.map(String).includes(options.batchSize)) throw Error('Use --batch 128, 256, or 512.');
+    if (options.engine === 'cpu') throw Error('Use --batch with the gpu or hybrid engine.');
+    if (!DVC_SCRYPT_CLI_BATCHES.map(String).includes(options.batchSize)) throw Error(GPU_BATCH_ERROR);
     options.batchSize = Number(options.batchSize);
   }
+  if (seen.has('cpuThreads')) {
+    if (options.engine === 'gpu') throw Error('Use --cpu-threads with the cpu or hybrid engine.');
+    const threads = Number(options.cpuThreads);
+    if (!integer(threads, MAX_CPU_THREADS) || threads < 1 || String(threads) !== options.cpuThreads) throw Error(CPU_THREADS_ERROR);
+    options.cpuThreads = threads;
+  } else if (options.engine !== 'gpu') options.cpuThreads = DEFAULT_CPU_THREADS;
   if (options.help) return options;
   if (options.benchmark) {
-    if (['network', 'address', 'keeper', 'once'].some(key => seen.has(key))) throw Error('Benchmark mode accepts only --batch and --stop-on-stdin.');
+    if (['network', 'address', 'keeper', 'once'].some(key => seen.has(key))) throw Error('Benchmark mode accepts --engine, --cpu-threads, --batch, and --stop-on-stdin.');
   } else {
     if (!Object.hasOwn(SCRYPT_NETWORKS, options.network)) throw Error('Choose --network main, test, or regtest before mining.');
     if (!RECEIVING_ADDRESS.test(options.address || '')) throw Error('Use --address with a public Doodleverse receiving address.');
@@ -140,29 +157,100 @@ function formattedCoins(atoms) {
   return `${units / ATOMS_PER_DVC}.${fraction} DVC`;
 }
 
-const rate = ({ attempts, elapsedMs }) => (attempts * 1000 / Math.max(1, elapsedMs)).toFixed(2);
+const rate = (attempts, elapsedMs) => (attempts * 1000 / Math.max(1, elapsedMs)).toFixed(2);
+function formattedRate({ attempts, elapsedMs, gpuAttempts, cpuAttempts }) {
+  const combined = `${rate(attempts, elapsedMs)} H/s`;
+  if (gpuAttempts === undefined) return combined;
+  return `${combined} (GPU ${rate(gpuAttempts, elapsedMs)} H/s, CPU ${rate(cpuAttempts, elapsedMs)} H/s)`;
+}
+
 function roundProgress(log) {
   let nextReport = 1000;
   return event => {
     if (event.phase !== 'searching' || event.attempts === 0 || event.elapsedMs < nextReport) return;
-    log(`${rate(event)} H/s, ${event.attempts} hashes this round`);
+    log(`${formattedRate(event)}, ${event.attempts} hashes this round`);
     nextReport = event.elapsedMs + 2000;
   };
 }
 
-export async function runScryptCli(options, runtime = {}) {
-  const session = runtime.mineRound ? null : createScryptGpuSession();
-  try { return await runWithGpu(options, { ...runtime, mineRound: runtime.mineRound ?? session.mine }); }
-  finally { session?.close(); }
+async function mineHybridRound(args, gpuRound, cpuRound, cpuThreads) {
+  const startedAt = performance.now();
+  const stop = new AbortController();
+  const signal = AbortSignal.any([args.signal, stop.signal]);
+  let gpuAttempts = 0, cpuAttempts = 0, winner;
+  const stats = () => ({
+    backend: 'hybrid', attempts: gpuAttempts + cpuAttempts, gpuAttempts, cpuAttempts,
+    elapsedMs: performance.now() - startedAt,
+  });
+
+  async function search(round, backend, startNonce, maxCandidates, updateAttempts) {
+    try {
+      const work = await round({
+        ...args, signal, startNonce, maxCandidates, cpuThreads,
+        onProgress(event) {
+          if (event.phase !== 'searching') return;
+          updateAttempts(event.attempts);
+          args.onProgress({ ...stats(), phase: 'searching' });
+        },
+      });
+      if (work.backend !== backend || !integer(work.attempts) || !['found', 'exhausted', 'stopped'].includes(work.status)) {
+        throw Error('A hybrid mining engine returned invalid work.');
+      }
+      updateAttempts(work.attempts);
+      if (work.status === 'stopped' && !signal.aborted) throw Error('A hybrid mining engine stopped unexpectedly.');
+      if (work.status !== 'found') return;
+      if (!integer(work.nonce) || work.nonce < startNonce || work.nonce >= startNonce + maxCandidates || work.attempts === 0) {
+        throw Error('A hybrid mining engine returned a candidate outside its nonce range.');
+      }
+      if (!winner) {
+        winner = work;
+        stop.abort();
+      }
+    } catch (error) {
+      stop.abort();
+      throw error;
+    }
+  }
+
+  // GPU and CPU own disjoint ranges for this header. Each CPU worker has
+  // a separate contiguous slice within the CPU range.
+  const results = await Promise.allSettled([
+    search(gpuRound, 'webgpu', 0, HYBRID_GPU_NONCES, attempts => { gpuAttempts = attempts; }),
+    search(cpuRound, 'cpu', HYBRID_GPU_NONCES, cpuThreads * CPU_WORKER_CANDIDATES, attempts => { cpuAttempts = attempts; }),
+  ]);
+  const failure = results.find(result => result.status === 'rejected');
+  if (failure) throw failure.reason;
+  if (winner) return { ...stats(), status: 'found', nonce: winner.nonce };
+  return { ...stats(), status: args.signal.aborted ? 'stopped' : 'exhausted', nonce: null };
 }
 
-async function runWithGpu(options, {
-  fetcher = fetch, mineRound, signal = new AbortController().signal,
-  log = console.log, wait = waitForRetry, now = Date.now,
-} = {}) {
+export async function runScryptCli(options, runtime = {}) {
+  const log = runtime.log ?? console.log;
   if (options.help) { log(helpText); return; }
+  const { engine = 'gpu', cpuThreads = DEFAULT_CPU_THREADS } = options;
+  if (!Object.hasOwn(BACKENDS, engine)) throw Error('Choose --engine gpu, cpu, or hybrid.');
+  if (engine !== 'cpu' && !DVC_SCRYPT_CLI_BATCHES.includes(options.batchSize)) throw Error(GPU_BATCH_ERROR);
+  if (engine !== 'gpu' && (!integer(cpuThreads, MAX_CPU_THREADS) || cpuThreads < 1)) throw Error(CPU_THREADS_ERROR);
+  const gpuSession = engine === 'cpu' || runtime.mineRound ? null : createScryptGpuSession();
+  const gpuRound = runtime.mineRound ?? gpuSession?.mine;
+  const cpuRound = runtime.cpuRound ?? mineScryptCpu;
+  const mineRound = {
+    gpu: gpuRound,
+    cpu: args => cpuRound({ ...args, cpuThreads }),
+    hybrid: args => mineHybridRound(args, gpuRound, cpuRound, cpuThreads),
+  }[engine];
+  const cpuLabel = `CPU with ${cpuThreads} worker${cpuThreads === 1 ? '' : 's'}`;
+  const label = { gpu: 'WebGPU', cpu: cpuLabel, hybrid: `WebGPU + ${cpuLabel}` }[engine];
+  try {
+    return await runWithEngine(options, { ...runtime, log, mineRound, engine, label });
+  } finally { gpuSession?.close(); }
+}
+
+async function runWithEngine(options, {
+  fetcher = fetch, mineRound, engine, label, signal = new AbortController().signal,
+  log, wait = waitForRetry, now = Date.now,
+} = {}) {
   const { batchSize, network, address } = options;
-  if (!DVC_SCRYPT_CLI_BATCHES.includes(batchSize)) throw Error('Use --batch 128, 256, or 512.');
   signal.throwIfAborted();
   if (options.benchmark) {
     const benchmark = await mineRound({
@@ -170,8 +258,11 @@ async function runWithGpu(options, {
       signal, maxSeconds: BENCHMARK_SECONDS, onProgress: roundProgress(log),
     });
     signal.throwIfAborted();
-    if (benchmark.backend !== 'webgpu' || !integer(benchmark.attempts) || benchmark.attempts === 0) throw Error('The GPU benchmark ended before a search batch completed.');
-    log(`WebGPU benchmark finished at ${rate(benchmark)} H/s across ${benchmark.attempts} hashes.`);
+    if (benchmark.backend !== BACKENDS[engine] || !integer(benchmark.attempts) || benchmark.attempts === 0
+        || (engine === 'hybrid' && (benchmark.gpuAttempts === 0 || benchmark.cpuAttempts === 0))) {
+      throw Error(`The ${label} benchmark ended before every selected engine completed work.`);
+    }
+    log(`${label} benchmark finished at ${formattedRate(benchmark)} across ${benchmark.attempts} hashes.`);
     return benchmark;
   }
   const keeper = keeperOrigin(options.keeper);
@@ -182,7 +273,8 @@ async function runWithGpu(options, {
   const checked = await requestKeeper(keeper, 'check-address', { address }, signal, fetcher);
   if (checked.network !== network) throw Error('Keeper could not verify the receiving address on the selected network.');
   const stopHint = options.stopOnStdin ? 'Use Stop in the launcher.' : 'Press Ctrl+C to stop.';
-  log(`Mining Doodleverse ${network} using WebGPU with ${batchSize} hashes per batch. ${stopHint}`);
+  const batchLabel = engine === 'cpu' ? '' : ` at ${batchSize} hashes per GPU batch`;
+  log(`Mining Doodleverse ${network} using ${label}${batchLabel}. ${stopHint}`);
 
   while (!signal.aborted) {
     let submitted = false;
@@ -197,10 +289,11 @@ async function runWithGpu(options, {
         onProgress: roundProgress(log),
       });
       signal.throwIfAborted();
-      if (work.backend !== 'webgpu' || !integer(work.attempts) || work.attempts === 0) throw Error('The GPU round ended before a search batch completed.');
-      log(`${rate(work)} H/s, ${work.attempts} hashes for block ${job.height}`);
+      if (job.expires <= now()) continue;
+      if (work.backend !== BACKENDS[engine] || !integer(work.attempts) || work.attempts === 0) throw Error(`The ${label} round ended before a search completed.`);
+      log(`${formattedRate(work)}, ${work.attempts} hashes for block ${job.height}`);
       if (work.status === 'exhausted') continue;
-      if (work.status !== 'found' || !integer(work.nonce, 0xffffffff)) throw Error('WebGPU did not return a valid mining result.');
+      if (work.status !== 'found' || !integer(work.nonce, 0xffffffff)) throw Error('The mining engine did not return a valid result.');
       if (job.expires <= now()) continue;
 
       // After posting a candidate, allow the node to acknowledge it even if
@@ -267,5 +360,5 @@ async function main(runtime) {
 const logStopped = () => console.log('Mining stopped.');
 if (import.meta.main) {
   if (globalThis.Deno) Deno.exitCode = await main(Deno);
-  else { console.error('Run the command-line miner with Deno and WebGPU enabled.'); process.exitCode = 1; }
+  else { console.error('Run the command-line miner with Deno. GPU and hybrid work require WebGPU.'); process.exitCode = 1; }
 }

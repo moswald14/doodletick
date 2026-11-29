@@ -27,6 +27,7 @@ $common = @(
 $sources = @(
     (Join-Path $PSScriptRoot 'DesktopMinerInput.cs'),
     (Join-Path $PSScriptRoot 'DesktopMinerWindow.cs'),
+    (Join-Path $PSScriptRoot 'DesktopGpuActivity.cs'),
     (Join-Path $PSScriptRoot 'DesktopWalletBalance.cs'),
     (Join-Path $PSScriptRoot 'DesktopWalletCatalog.cs'),
     (Join-Path $PSScriptRoot 'DesktopWalletWindow.cs')

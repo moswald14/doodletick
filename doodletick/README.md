@@ -1,4 +1,4 @@
-# Doodle Tick Keeper · 0.19.8b
+# Doodle Tick Keeper · 0.19.9b
 
 Open **Mushroom Miner** and save your public DVC receiving address with your Home Assistant sign-in. You can copy the address or the Windows command and download a public address file for the desktop miner.
 
@@ -18,7 +18,7 @@ Choose **Your wallet · Receive & send** to create or restore a native wallet. D
 
 This Pepecoin-derived network has its own genesis and addresses, a **21,000,000 DVC** maximum, a publicly recorded **1,000,000 founder allocation** and **20,000,000 mineable DVC**. The first mined block includes the founder allocation plus the miner's normal 50 DVC subsidy. Rewards need **30 confirmations** before spending. Ethereum/Coinbase `0x` addresses, PEPE, Pepecoin, private garden coins and the earlier Keeper DVC ledger remain separate; no balance conversion is supplied. See [the native chain rules](../doodleverse-core/README.md).
 
-The app bundles a wallet-disabled Core node and defaults to the main network. RPC stays authenticated on loopback and is never exposed. The optional **TCP 38474** blockchain-peer host mapping is disabled by default; configure reachable peers using this exact published chain. Home Assistant Cloud HTTPS serves the web interface, not blockchain peer traffic. No inherited Pepecoin seed network or global relay is supplied. The [Windows GPU miner package](../doodleverse-core/windows/README.md) provides a matching node and runtime for Windows.
+The app bundles a wallet-disabled Core node and defaults to the main network. RPC stays authenticated on loopback and is never exposed. The optional **TCP 38474** blockchain-peer host mapping is disabled by default; configure reachable peers using this exact published chain. Home Assistant Cloud HTTPS serves the web interface, not blockchain peer traffic. Enable the public block relay in Configuration to serve mainnet blocks through outgoing relay connections. Doodleverse Coin Node clients can discover and verify the Pi’s chain over the internet. The [Windows GPU miner package](../doodleverse-core/windows/README.md) provides a matching node and runtime for Windows.
 
 Install through the [Doodle Tick repository](https://github.com/moswald14/doodletick), then open its Web UI over trusted HTTPS. For an update, back up and update the **same installed repository app**. Keep its Keeper identity and data, then enable **Start on boot**, **Watchdog** and **Auto update** after checking the new version. This is a Home Assistant app/add-on, not a HACS integration. Read [setup, peers and backups](DOCS.md) and [HTTPS.md](HTTPS.md).
 

@@ -1,3 +1,8 @@
+# 0.19.9b — Pi relay and GPU + CPU mining
+
+- Enable the public block relay in the app configuration to serve verified mainnet blocks directly from the Pi.
+- The Windows miner adds optional CPU-only and simultaneous GPU + CPU modes, 128 and 256 MiB GPU profiles, and a small live GPU activity window.
+
 # 0.19.8b — Ongoing node sync and Windows wallet totals
 
 - Refresh the public mainnet directory every five minutes. Core validates downloaded blocks before accepting them.

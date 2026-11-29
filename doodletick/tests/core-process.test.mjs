@@ -112,6 +112,19 @@ test('managed Core starts without wallet keys or remote RPC and closes exactly o
   assert.equal(JSON.parse(await readFile(path.join(dataDir, 'doodleverse-managed.json'), 'utf8')).genesis, manifest.networks.regtest.hash);
 }));
 
+test('the public relay can use the block service with a loopback-only native bind', () => fixture(async dataDir => {
+  const control = mock(dataDir, { loopbackPeer: true, p2pPort: 31382 });
+  const core = await startCoreProcess(control.options);
+  try {
+    assert.equal(core.blockServicePort, 31382);
+    assert.equal(core.chain.hash, manifest.networks.regtest.hash);
+    const args = control.argumentsUsed.args;
+    assert(args.includes('-listen=1'));
+    assert.deepEqual(args.filter(value => value.startsWith('-bind=')), ['-bind=127.0.0.1']);
+    assert(args.includes('-rpcbind=127.0.0.1'));
+  } finally { await core.close(); }
+}));
+
 test('managed default mainnet keeps Pages peers connected and permits normal peer discovery', () => fixture(async dataDir => {
   const address = '8.8.4.4:38474'; // Mock startup arguments; no network connection.
   const control = mockMainnet(dataDir, {
