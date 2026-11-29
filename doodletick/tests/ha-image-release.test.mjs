@@ -10,6 +10,7 @@ const sha = 'a'.repeat(40), release = '0.14b', configDigest = 'sha256:' + 'b'.re
 const context = { repository: HA_REPOSITORY, sha, release };
 const env = { GITHUB_REPOSITORY: HA_REPOSITORY, GITHUB_EVENT_NAME: 'push', GITHUB_SHA: sha, GITHUB_REF: 'refs/tags/' + release, GITHUB_REF_NAME: release };
 const run = (workflow, extra = {}) => ({ id: 11, run_attempt: 1, head_sha: sha, event: 'push', status: 'completed', conclusion: 'success',
+  head_branch: workflow === 'doodleverse-ha.yml' ? 'release/0.14b-jazz-radio' : 'main',
   path: '.github/workflows/' + workflow, repository: { full_name: HA_REPOSITORY }, head_repository: { full_name: HA_REPOSITORY }, ...extra });
 const github = async endpoint => ({ workflow_runs: [run(endpoint.includes('/ci.yml/') ? 'ci.yml' : 'doodleverse-ha.yml')] });
 
@@ -19,7 +20,9 @@ test('publication context rejects forks, PRs, moved source and a tag different f
     { GITHUB_REF: 'refs/heads/main' }, { GITHUB_REF_NAME: '0.15b' }]) assert.throws(() => releaseContext({ ...env, ...patch }, release, true));
   assert.throws(() => releaseContext(env, '0.14b; echo bad', true));
   assert.deepEqual(releaseContext({ ...env, GITHUB_REF: 'refs/heads/release/0.14b-jazz-radio' }, release), context);
-  assert.throws(() => releaseContext({ ...env, GITHUB_REF: 'refs/heads/unreviewed' }, release));
+  for (const GITHUB_REF of ['refs/heads/main', 'refs/heads/feature/dvc-scrypt', 'refs/heads/unreviewed']) {
+    assert.throws(() => releaseContext({ ...env, GITHUB_REF }, release), /staging requires a release branch/);
+  }
 });
 
 test('required workflow success belongs to the exact SHA, push source and workflow, with the newest run authoritative', () => {
@@ -31,6 +34,22 @@ test('required workflow success belongs to the exact SHA, push source and workfl
   assert.throws(() => successfulWorkflowRun([good, run('ci.yml', { id: 12, conclusion: 'failure' })], context, 'ci.yml'));
   assert.throws(() => successfulWorkflowRun([good, run('ci.yml', { id: 11, run_attempt: 2, status: 'in_progress', conclusion: null })], context, 'ci.yml'));
   assert.throws(() => successfulWorkflowRun([], context, 'ci.yml'));
+});
+
+test('Home Assistant promotion follows the latest exact-SHA release-branch staging run', () => {
+  const workflow = 'doodleverse-ha.yml';
+  const staged = run(workflow);
+  const validations = [
+    run(workflow, { id: 12, head_branch: 'main', conclusion: 'failure' }),
+    run(workflow, { id: 13, head_branch: 'main' }),
+    run(workflow, { id: 14, head_branch: 'feature/dvc-scrypt' })
+  ];
+  assert.equal(successfulWorkflowRun([staged, ...validations], context, workflow), staged.id);
+  assert.throws(() => successfulWorkflowRun(validations, context, workflow), /on a release branch/);
+  assert.throws(() => successfulWorkflowRun([staged, ...validations,
+    run(workflow, { id: 15, conclusion: 'failure' })], context, workflow), /on a release branch/);
+  assert.throws(() => successfulWorkflowRun([...validations,
+    run(workflow, { head_sha: 'd'.repeat(40) })], context, workflow), /exact tagged commit/);
 });
 
 test('both named workflows are queried for the exact tagged commit before registry access', async () => {

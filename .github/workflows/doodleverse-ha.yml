@@ -67,7 +67,7 @@ jobs:
   stage:
     name: Stage checked image · ${{ matrix.arch }}
     needs: image
-    if: ${{ github.event_name == 'push' && github.repository == 'moswald14/doodletick' && github.event.repository.fork == false }}
+    if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/') && github.repository == 'moswald14/doodletick' && github.event.repository.fork == false }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:

@@ -8,7 +8,8 @@ import path from 'node:path';
 
 export const HA_REPOSITORY = 'moswald14/doodletick';
 export const HA_ARCHES = Object.freeze(['amd64', 'aarch64']);
-const workflows = ['ci.yml', 'doodleverse-ha.yml'];
+const stagingWorkflow = 'doodleverse-ha.yml';
+const workflows = ['ci.yml', stagingWorkflow];
 const digestPattern = /^sha256:[a-f0-9]{64}$/;
 const manifestTypes = ['application/vnd.docker.distribution.manifest.v2+json', 'application/vnd.oci.image.manifest.v1+json'];
 
@@ -16,18 +17,23 @@ export function releaseContext(env, release, tagged = false) {
   if (env.GITHUB_REPOSITORY !== HA_REPOSITORY || env.GITHUB_EVENT_NAME !== 'push'
     || !/^[a-f0-9]{40}$/.test(env.GITHUB_SHA || '') || !/^0\.\d+(?:\.\d+)*b$/.test(release || '')) throw new Error('Only a trusted repository push can publish checked Home Assistant images.');
   if (tagged ? env.GITHUB_REF !== 'refs/tags/' + release || env.GITHUB_REF_NAME !== release
-    : !/^refs\/heads\/(?:main|feature\/dvc-scrypt|release\/.+)$/.test(env.GITHUB_REF || '')) throw new Error('The release tag must match package.release, or staging must use a checked source branch.');
+    : !/^refs\/heads\/release\/.+$/.test(env.GITHUB_REF || '')) throw new Error('The release tag must match package.release, and staging requires a release branch.');
   return { repository: HA_REPOSITORY, sha: env.GITHUB_SHA, release };
 }
 
 export function successfulWorkflowRun(runs, context, workflow) {
   if (!Array.isArray(runs)) throw new Error('The workflow check response was invalid.');
+  const requiresStaging = workflow === stagingWorkflow;
   const matching = runs.filter(run => run.head_sha === context.sha && run.event === 'push'
     && run.repository?.full_name === context.repository && run.head_repository?.full_name === context.repository
-    && run.path === '.github/workflows/' + workflow);
+    && run.path === '.github/workflows/' + workflow
+    && (!requiresStaging || /^release\/.+$/.test(run.head_branch || '')));
   matching.sort((a, b) => b.id - a.id || (b.run_attempt || 1) - (a.run_attempt || 1));
   const latest = matching[0];
-  if (!latest || latest.status !== 'completed' || latest.conclusion !== 'success') throw new Error(workflow + ' must have a completed successful push run for the exact tagged commit.');
+  if (!latest || latest.status !== 'completed' || latest.conclusion !== 'success') {
+    const branch = requiresStaging ? ' on a release branch' : '';
+    throw new Error(workflow + ' must have a completed successful push run' + branch + ' for the exact tagged commit.');
+  }
   return latest.id;
 }
 
