@@ -16,8 +16,9 @@ namespace DoodleverseMiner
         private const string Feed = "https://api.github.com/repos/moswald14/doodletick/releases?per_page=50&page=";
         private const string Repository = "https://github.com/moswald14/doodletick/releases";
         private const string CdnUrl = "https://release-assets.githubusercontent.com/github-production-release-asset-2e65be/123/file?fixture=1";
+        private const string DefaultCdnUrl = "https://release-assets.githubusercontent.com/github-production-release-asset/123/asset?fixture=1";
         private const string Digest = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
-        private const string TestVersion = "0.19.11b";
+        private const string TestVersion = "0.19.12b";
 
         private static void Require(bool condition, string message)
         {
@@ -62,14 +63,14 @@ namespace DoodleverseMiner
         {
             byte[] json = Encoding.UTF8.GetBytes("[" + String.Join(",", releases) + "]");
             int count;
-            var update = DesktopMinerUpdates.ReadPage(json, new Version(0, 19, 10), out count);
+            var update = DesktopMinerUpdates.ReadPage(json, new Version(0, 19, 11), out count);
             Require(count == releases.Length, "Release page length was incorrect.");
             return update;
         }
 
         private static MinerUpdate CheckReleaseSelection()
         {
-            Require(Find(Release("0.19.9b"), Release("0.19.10b")) == null, "An installed or older release was selected.");
+            Require(Find(Release("0.19.10b"), Release("0.19.11b")) == null, "An installed or older release was selected.");
             Require(Find(Release("0.19.99b"), Release("0.19.100b"), Release("0.19.11b")).Version == "0.19.100b",
                 "Release ordering must compare numbers independently of list order.");
             Require(Find(Release("0.19.99b"), Release("0.20.0b")).Version == "0.20.0b",
@@ -166,9 +167,9 @@ namespace DoodleverseMiner
             }
         }
 
-        private static void CheckDownloadAndLaunchGuard(MinerUpdate update)
+        private static void CheckDownloadAndLaunchGuard(MinerUpdate update, string cdn)
         {
-            var fixture = new GitHubFixture(Redirect(InstallerUrl(TestVersion), CdnUrl), Body(CdnUrl, "abc"));
+            var fixture = new GitHubFixture(Redirect(InstallerUrl(TestVersion), cdn), Body(cdn, "abc"));
             using (var client = new HttpClient(fixture))
             {
                 string prepared;
@@ -205,20 +206,22 @@ namespace DoodleverseMiner
         {
             MinerUpdate update = CheckReleaseSelection();
             CheckFeedRequests();
-            CheckDownloadAndLaunchGuard(update);
+            CheckDownloadAndLaunchGuard(update, CdnUrl);
+            CheckDownloadAndLaunchGuard(update, DefaultCdnUrl);
 
             string origin = InstallerUrl(TestVersion);
             foreach (string target in new[] { "/repo/redirect", "http://release-assets.githubusercontent.com/github-production-release-asset-2e65be/file",
                 CdnUrl.Replace("release-assets.githubusercontent.com", "release-assets.githubusercontent.com.example.test"),
                 CdnUrl.Replace("githubusercontent.com", "githubusercontent.com:444"), CdnUrl.Replace("https://", "https://name@"),
-                CdnUrl + "#fragment", CdnUrl.Replace("/github-production-release-asset-2e65be/", "/other-path/") })
+                CdnUrl + "#fragment", CdnUrl.Replace("/github-production-release-asset-2e65be/", "/other-path/"),
+                CdnUrl.Replace("-2e65be/", "-unexpected/") })
                 RejectDownload(update, "unexpected download address", Redirect(origin, target));
             RejectDownload(update, "could not provide", Redirect(origin, CdnUrl), Redirect(CdnUrl, CdnUrl + "&again=1"));
             RejectDownload(update, "size differs", Body(origin, "ab"));
             RejectDownload(update, "size differs", Body(origin, "ab", 3));
             RejectDownload(update, "exceeded the expected size", Body(origin, "abcd", 3));
             RejectDownload(update, "SHA-256", Body(origin, "abd"));
-            RejectDownload(new MinerUpdate(new Version(0, 19, 10), 3, Digest), "newer Windows miner release");
+            RejectDownload(new MinerUpdate(new Version(0, 19, 11), 3, Digest), "newer Windows miner release");
             Console.WriteLine("Passed Windows update selection, pinned download addresses, integrity, cleanup, cancellation, and launch guard checks.");
         }
     }

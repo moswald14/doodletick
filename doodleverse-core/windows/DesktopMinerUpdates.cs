@@ -55,7 +55,7 @@ namespace DoodleverseMiner
 
     internal static class DesktopMinerUpdates
     {
-        internal const string CurrentVersion = "0.19.10b";
+        internal const string CurrentVersion = "0.19.11b";
         private const string ReleasesFeed = "https://api.github.com/repos/moswald14/doodletick/releases";
         private const string TagPrefix = "windows-";
         private const int ReleasesPerPage = 50;
@@ -65,6 +65,7 @@ namespace DoodleverseMiner
         internal const int BufferBytes = 64 * 1024;
         private static readonly Regex BetaVersion = new Regex(@"\A(?:0|[1-9][0-9]{0,9})\.(?:0|[1-9][0-9]{0,9})\.(?:0|[1-9][0-9]{0,9})b\z");
         private static readonly Regex Sha256Digest = new Regex(@"\Asha256:[0-9a-fA-F]{64}\z");
+        private static readonly Regex AssetPath = new Regex(@"\A/github-production-release-asset(?:-[0-9a-f]{6})?/");
         private static readonly System.Version Installed = ParseBetaVersion(CurrentVersion);
         private static readonly HttpClient GitHub = new HttpClient(new HttpClientHandler {
             AllowAutoRedirect = false, UseCookies = false, UseDefaultCredentials = false,
@@ -248,7 +249,7 @@ namespace DoodleverseMiner
             return target != null && target.IsAbsoluteUri && target.Scheme == Uri.UriSchemeHttps && target.IsDefaultPort &&
                 target.UserInfo.Length == 0 && target.Fragment.Length == 0 &&
                 (target.Host == "release-assets.githubusercontent.com" || target.Host == "objects.githubusercontent.com") &&
-                target.AbsolutePath.StartsWith("/github-production-release-asset-", StringComparison.Ordinal);
+                AssetPath.IsMatch(target.AbsolutePath);
         }
 
         private static void RequireSuccess(HttpResponseMessage response, string message)

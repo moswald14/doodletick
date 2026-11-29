@@ -1,6 +1,6 @@
 # Doodleverse GPU Miner for Windows
 
-1. Download and run **Doodleverse-Miner-0.19.10b-win-x64-setup.exe** from the [official GitHub release](https://github.com/moswald14/doodletick/releases/tag/windows-0.19.10b). Open **Doodleverse Miner** from Start. For portable use, extract the entire ZIP and open **Doodleverse-Miner.exe** in that folder.
+1. Download and run **Doodleverse-Miner-0.19.11b-win-x64-setup.exe** from the [official GitHub release](https://github.com/moswald14/doodletick/releases/tag/windows-0.19.11b). Open **Doodleverse Miner** from Start. For portable use, extract the entire ZIP and open **Doodleverse-Miner.exe** in that folder.
 2. Start the Doodleverse Keeper on your PC. With the portable Keeper, run **Start-Doodleverse.cmd** from its folder.
 3. Paste your public DVC payout address, choose a saved one in **Wallet Manager**, or click **Open wallet backup** and choose your encrypted native DVC wallet JSON. The app checks the backup’s public address, network and public key, then fills in the payout address and network.
 4. Check the network and address. Leave **Keeper port** at **4329** for a default portable Keeper, or enter the port of your running local Keeper.
@@ -38,8 +38,8 @@ Build on Windows with the .NET Framework compiler. Download the Microsoft WebVie
 
 ```powershell
 .\doodleverse-core\windows\Build-Miner-Gui.ps1 -Test -WebView2Package $webView2Package -Output .\dist\desktop\Doodleverse-Miner.exe
-python .\doodleverse-core\windows\package-desktop-miner.py --version 0.19.10b --build .\dist\desktop --deno-input $denoInput --output .\dist\windows-0.19.10b
-.\doodleverse-core\windows\installer\Build-Installer.ps1 -Version 0.19.10b -Package .\dist\windows-0.19.10b\Doodleverse-Miner-0.19.10b-win-x64.zip -Output .\dist\windows-0.19.10b\Doodleverse-Miner-0.19.10b-win-x64-setup.exe
+python .\doodleverse-core\windows\package-desktop-miner.py --version 0.19.11b --build .\dist\desktop --deno-input $denoInput --output .\dist\windows-0.19.11b
+.\doodleverse-core\windows\installer\Build-Installer.ps1 -Version 0.19.11b -Package .\dist\windows-0.19.11b\Doodleverse-Miner-0.19.11b-win-x64.zip -Output .\dist\windows-0.19.11b\Doodleverse-Miner-0.19.11b-win-x64-setup.exe
 ```
 
 The optional `-Test` checks the embedded icon, public balance lookups, address import and export, wallet catalog, GPU counters, miner process and update verification with disposable fixtures. Keep the portable bundle’s relative paths intact. See the [command-line guide](COMMAND-LINE.md).
