@@ -145,6 +145,37 @@ test('managed default mainnet keeps Pages peers connected and permits normal pee
   } finally { await core.close(); }
 }));
 
+test('a Windows fallback peer starts an offline-directory mainnet and gives way to a published replacement', t => fixture(async dataDir => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const fallback = '132.226.48.187:38474', replacement = '1.1.1.1:38474';
+  const added = new Set([fallback]);
+  let listing = null;
+  const control = mockMainnet(dataDir, {
+    mainnetFallbackPeers: [fallback],
+    loadDirectory: async () => listing,
+  }, {
+    getaddednodeinfo: () => [...added].map(addednode => ({ addednode })),
+    addnode: ([peer, action]) => {
+      if (action === 'add') added.add(peer);
+      else if (action === 'remove') added.delete(peer);
+      else assert.fail('Unexpected peer change');
+      return null;
+    },
+  });
+  const core = await startCoreProcess(control.options);
+  try {
+    assert.deepEqual(control.argumentsUsed.args.filter(argument => argument.startsWith('-addnode=')), ['-addnode=' + fallback]);
+    await tick(t);
+    assert.deepEqual([...added], [fallback]);
+    listing = { peers: [replacement], bootstrap: null };
+    await tick(t);
+    assert.deepEqual([...added], [replacement]);
+    listing = null;
+    await tick(t);
+    assert.deepEqual([...added], [replacement]);
+  } finally { await core.close(); }
+}));
+
 test('running mainnet resumes bootstrap validation and updates its public peers without restarting', t => fixture(async dataDir => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const initialPeer = '8.8.4.4:38474', newPeer = '1.1.1.1:38474', manualPeer = '10.42.0.7:38474';
@@ -227,9 +258,10 @@ test('refresh preserves explicit peers and checks the Core prefix again after do
   const requests = [], peerRpcs = [], submitted = [];
   const control = mockMainnet(dataDir, {
     peers: [explicit],
+    mainnetFallbackPeers: ['132.226.48.187:38474'],
     loadDirectory: options => loadCoreNetworkDirectory({ ...options, fetcher(url) {
       requests.push(url);
-      if (initialFetch) return Response.json(snapshot(published.directory.peers).directory);
+      if (initialFetch) return new Response(null, { status: 503 });
       if (url === directoryUrl) return Response.json(published.directory);
       tip = 'ab'.repeat(32); // P2P changed the local tip while HTTPS was in flight.
       return new Response(published.body);

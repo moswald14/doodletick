@@ -5,6 +5,7 @@ using System.Drawing;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
+using Microsoft.Win32.SafeHandles;
 
 namespace DoodleverseMiner
 {
@@ -17,6 +18,7 @@ namespace DoodleverseMiner
     {
         private const uint MoreData = 0x800007d2;
         private const uint FormatDouble = 0x00000200;
+        private const uint SnapshotProcesses = 0x00000002;
         private IntPtr query, engines, dedicatedMemory;
 
         [StructLayout(LayoutKind.Sequential)]
@@ -32,6 +34,25 @@ namespace DoodleverseMiner
             public IntPtr Name;
             public CounterValue Value;
         }
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct ProcessEntry
+        {
+            public uint Size, Usage, ProcessId;
+            public UIntPtr DefaultHeapId;
+            public uint ModuleId, ThreadCount, ParentProcessId;
+            public int BasePriority;
+            public uint Flags;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)]
+            public string Executable;
+        }
+
+        [DllImport("kernel32.dll", ExactSpelling = true)]
+        private static extern SafeFileHandle CreateToolhelp32Snapshot(uint flags, uint pid);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+        private static extern bool Process32FirstW(SafeFileHandle snapshot, ref ProcessEntry entry);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+        private static extern bool Process32NextW(SafeFileHandle snapshot, ref ProcessEntry entry);
 
         [DllImport("pdh.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
         private static extern uint PdhOpenQueryW(string source, IntPtr userData, out IntPtr query);
@@ -77,16 +98,41 @@ namespace DoodleverseMiner
             return items;
         }
 
-        private static string ProcessPrefix(int pid)
+        internal static HashSet<int> MinerProcesses(int pid, bool includeNativeWorkers)
         {
-            return "pid_" + pid.ToString(CultureInfo.InvariantCulture) + "_";
+            var processes = new HashSet<int> { pid };
+            if (!includeNativeWorkers) return processes;
+            using (SafeFileHandle snapshot = CreateToolhelp32Snapshot(SnapshotProcesses, 0))
+            {
+                if (snapshot.IsInvalid) return processes;
+                var entry = new ProcessEntry { Size = (uint)Marshal.SizeOf(typeof(ProcessEntry)) };
+                bool found = Process32FirstW(snapshot, ref entry);
+                for (int index = 0; found && index < 4096; index++)
+                {
+                    if (entry.ParentProcessId == (uint)pid && entry.ProcessId <= Int32.MaxValue &&
+                        String.Equals(entry.Executable, GpuDiscovery.HelperName, StringComparison.OrdinalIgnoreCase))
+                        processes.Add((int)entry.ProcessId);
+                    found = Process32NextW(snapshot, ref entry);
+                }
+            }
+            return processes;
         }
 
-        internal static GpuActivitySample Summarize(IEnumerable<KeyValuePair<string, double>> rows, int? pid)
+        private static bool IsMinerProcess(string instance, HashSet<int> processes)
+        {
+            const string prefix = "pid_";
+            if (!instance.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) return false;
+            int end = instance.IndexOf('_', prefix.Length);
+            int pid;
+            return end > prefix.Length &&
+                Int32.TryParse(instance.Substring(prefix.Length, end - prefix.Length), NumberStyles.None, CultureInfo.InvariantCulture, out pid) &&
+                processes.Contains(pid);
+        }
+
+        internal static GpuActivitySample Summarize(IEnumerable<KeyValuePair<string, double>> rows, HashSet<int> processes)
         {
             var graphics = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
             var compute = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
-            string prefix = pid.HasValue ? ProcessPrefix(pid.Value) : null;
             bool sawGraphics = false, sawCompute = false;
             foreach (var row in rows)
             {
@@ -99,7 +145,7 @@ namespace DoodleverseMiner
                 if (!isGraphics && !isCompute) continue;
                 sawGraphics |= isGraphics;
                 sawCompute |= isCompute;
-                if (prefix != null && !row.Key.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) continue;
+                if (processes != null && !IsMinerProcess(row.Key, processes)) continue;
                 var group = isGraphics ? graphics : compute;
                 string engine = row.Key.Substring(device, type - device);
                 double previous;
@@ -117,17 +163,15 @@ namespace DoodleverseMiner
             return Math.Min(100, peak);
         }
 
-        internal GpuActivitySample Read(bool minerOnly, int? minerPid)
+        internal GpuActivitySample Read(bool minerOnly, int? minerPid, bool includeNativeWorkers)
         {
             if (query == IntPtr.Zero || PdhCollectQueryData(query) != 0) return new GpuActivitySample();
-            var result = Summarize(ReadItems(engines), minerOnly ? minerPid : null);
-            if (minerPid.HasValue)
-            {
-                string prefix = ProcessPrefix(minerPid.Value);
+            var processes = minerPid.HasValue ? MinerProcesses(minerPid.Value, includeNativeWorkers) : null;
+            var result = Summarize(ReadItems(engines), minerOnly ? processes : null);
+            if (processes != null)
                 foreach (var row in ReadItems(dedicatedMemory))
-                    if (row.Key.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                    if (IsMinerProcess(row.Key, processes))
                         result.DedicatedBytes = (result.DedicatedBytes ?? 0) + row.Value;
-            }
             return result;
         }
 
@@ -144,6 +188,7 @@ namespace DoodleverseMiner
         private static readonly Color GraphicsColor = Color.FromArgb(181, 45, 66);
         private static readonly Color ComputeColor = Color.FromArgb(79, 63, 156);
         private readonly Func<int?> minerProcess;
+        private readonly Func<bool> includesWorkers;
         private readonly GpuCounters counters = new GpuCounters();
         private readonly Timer timer = new Timer { Interval = 1000 };
         private readonly GpuHistory graph = new GpuHistory();
@@ -153,9 +198,10 @@ namespace DoodleverseMiner
         private readonly CheckBox minerOnly = new CheckBox { Text = "Miner only while running", AutoSize = true, Checked = true };
         private int? previousScope;
 
-        internal GpuActivityWindow(Func<int?> minerProcess)
+        internal GpuActivityWindow(Func<int?> minerProcess, Func<bool> includesWorkers)
         {
             this.minerProcess = minerProcess;
+            this.includesWorkers = includesWorkers;
             Text = "GPU activity";
             TopMost = true;
             ShowInTaskbar = false;
@@ -189,11 +235,12 @@ namespace DoodleverseMiner
             int? scope = minerOnly.Checked ? pid : null;
             if (scope != previousScope) graph.Clear();
             previousScope = scope;
-            var sample = counters.Read(minerOnly.Checked, pid);
+            bool native = pid.HasValue && includesWorkers();
+            var sample = counters.Read(minerOnly.Checked, pid, native);
             graphics.Text = "3D " + FormatPercent(sample.ThreeD);
             compute.Text = "Compute " + FormatPercent(sample.Compute);
             details.Text = sample.ThreeD == null && sample.Compute == null ? "Windows GPU engine counters unavailable" :
-                (scope.HasValue ? "Miner process" : "All apps") + (sample.DedicatedBytes.HasValue ?
+                (scope.HasValue ? (native ? "Miner and GPU workers" : "Miner process") : "All apps") + (sample.DedicatedBytes.HasValue ?
                     " · Miner VRAM " + (sample.DedicatedBytes.Value / 1048576).ToString("N0") + " MiB" : "");
             graph.Add(sample);
         }

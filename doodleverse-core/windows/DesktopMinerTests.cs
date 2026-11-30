@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
 using System;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
@@ -22,6 +21,8 @@ namespace DoodleverseMiner
         private const string TestAddress = "TLeUZDGLWnyiJVFcp3m3M1782uBsGWa8uf";
         private const string LocalAddress = "nFXpqKGstGktjrogxmR28tu6ccJCfGSTEk";
         private const string OtherLocalAddress = "n5TuyBQPof6rXykGcZtSbAeFSVVevPD55E";
+        private const string FirstGpu = "00000000a012bc34";
+        private const string SecondGpu = "00000000f055de78";
         // Public reference values from disposable wallet fixtures.
         private const string PublicKey = "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
 
@@ -92,6 +93,8 @@ namespace DoodleverseMiner
             Directory.CreateDirectory(script);
             string executable = Path.Combine(runtime, "deno.exe"), stubScript = Path.Combine(script, "mine-scrypt-cli.mjs");
             string worker = Path.Combine(script, "scrypt-cpu-worker.mjs");
+            string gpuHelper = Path.Combine(root, GpuDiscovery.HelperName);
+            string gpuFixture = Path.Combine(root, "gpu-fixture.txt");
             try
             {
                 File.Copy(Assembly.GetExecutingAssembly().Location, executable);
@@ -99,54 +102,173 @@ namespace DoodleverseMiner
                 File.WriteAllText(worker, "// Disposable worker path fixture only.");
                 ProcessStartInfo gpu = MinerCommand.Create(root, null, null, 0, 256, true, true);
                 Require(gpu.Arguments.Contains("--benchmark") && !gpu.Arguments.Contains("--allow-net") &&
-                    !gpu.Arguments.Contains("--address") && !gpu.Arguments.Contains("--once"), "GPU check must run offline.");
+                    !gpu.Arguments.Contains("--address") && !gpu.Arguments.Contains("--once") && !gpu.Arguments.Contains("--status-lines") &&
+                    !gpu.Arguments.Contains("--gpu-devices") && !gpu.Arguments.Contains("--allow-run"), "Automatic GPU check must keep the legacy offline command.");
+                Reject(() => MinerCommand.Create(root, null, null, 0, 256, true, false, gpuCardIds: new[] { FirstGpu }));
                 Reject(() => MinerCommand.Create(root, Network.Find("regtest"), LocalAddress, 0, 128, false, false));
                 Reject(() => MinerCommand.Create(root, Network.Find("regtest"), LocalAddress, 4329, 999, false, false));
-                var cpu = MinerCommand.Create(root, null, null, 0, 128, true, false, MiningEngine.Cpu, 2);
+                var cpu = MinerCommand.Create(root, null, null, 0, 128, true, false, MiningEngine.Cpu, 2, new[] { FirstGpu, SecondGpu });
                 Require(cpu.Arguments.Contains("--engine cpu --cpu-threads 2") && !cpu.Arguments.Contains("--batch") &&
-                    cpu.Arguments.Contains("\"--allow-read=" + worker + "\"") && !cpu.Arguments.Contains("--allow-net"),
-                    "CPU benchmark must use only its scoped worker file and run offline.");
+                    cpu.Arguments.Contains("\"--allow-read=" + worker + "\"") && !cpu.Arguments.Contains("--allow-net") &&
+                    !cpu.Arguments.Contains("--gpu-devices") && !cpu.Arguments.Contains("--allow-run"),
+                    "CPU benchmark must ignore the picker and use only its scoped worker file offline.");
+                File.Copy(Assembly.GetExecutingAssembly().Location, gpuHelper);
+                CheckGpuDiscovery(root, gpuFixture);
+                CheckGpuWorkerScope(root, gpuHelper, executable);
                 var hybrid = MinerCommand.Create(root, Network.Find("regtest"), LocalAddress, 4329, 2048, false, false, MiningEngine.Hybrid, 4);
                 Require(hybrid.Arguments.Contains("--engine hybrid --batch 2048 --cpu-threads 4") &&
-                    hybrid.Arguments.Contains("--allow-net=127.0.0.1"), "Hybrid mode lost its selected batch or workers.");
+                    hybrid.Arguments.Contains("--allow-net=127.0.0.1") && !hybrid.Arguments.Contains("--allow-run"),
+                    "Automatic hybrid mode must keep its selected batch and workers.");
+                var hybridCheck = MinerCommand.Create(root, null, null, 0, 2048, true, false, MiningEngine.Hybrid, 4,
+                    new[] { FirstGpu, SecondGpu });
+                Require(hybridCheck.Arguments.Contains("--engine hybrid --batch 2048 --gpu-devices " + FirstGpu + "," + SecondGpu + " --cpu-threads 4") &&
+                    !hybridCheck.Arguments.Contains("--allow-net"), "The offline hybrid check must use both chosen GPUs and the CPU workers.");
+                foreach (string invalid in new[] { "", null, FirstGpu.ToUpperInvariant(), FirstGpu + "\n", FirstGpu + ",--help", "\"--allow-all\"" })
+                    Reject(() => MinerCommand.Create(root, null, null, 0, 256, true, false, gpuCardIds: new[] { invalid }));
+                var tooMany = new string[MinerCommand.MaxGpuCards + 1];
+                for (int index = 0; index < tooMany.Length; index++)
+                    tooMany[index] = index.ToString("x16", CultureInfo.InvariantCulture);
+                Reject(() => MinerCommand.Create(root, null, null, 0, 256, true, false, gpuCardIds: tooMany));
                 Reject(() => MinerCommand.Create(root, null, null, 0, 1024, true, false, MiningEngine.Hybrid, 9));
                 var mine = MinerCommand.Create(root, Network.Find("regtest"), LocalAddress, 4329, 128, false, true);
-                using (var outputReady = new ManualResetEventSlim())
-                using (var errorReady = new ManualResetEventSlim())
-                using (var child = Process.Start(mine))
-                {
-                    var output = new ConcurrentQueue<string>();
-                    child.OutputDataReceived += (sender, args) => {
-                        if (args.Data == null) return;
-                        output.Enqueue(args.Data);
-                        if (args.Data == "fixture GPU output") outputReady.Set();
-                    };
-                    child.ErrorDataReceived += (sender, args) => {
-                        if (args.Data == "fixture stderr output") errorReady.Set();
-                    };
-                    try
-                    {
-                        child.BeginOutputReadLine();
-                        child.BeginErrorReadLine();
-                        Require(outputReady.Wait(5000) && errorReady.Wait(5000), "Both process streams must be readable while running.");
-                        Require(!child.HasExited, "The miner must wait until the parent closes its input.");
-                        child.StandardInput.Close();
-                        Require(child.WaitForExit(5000) && child.ExitCode == 130, "Closing miner stdin must stop the owned process.");
-                        child.WaitForExit();
-                        Require(Array.Exists(output.ToArray(), line => line == "fixture stopped"), "The final output line was lost.");
-                    }
-                    finally { if (!child.HasExited) { child.Kill(); child.WaitForExit(); } }
-                }
+                mine.EnvironmentVariables["DVC_TEST_SELECTED_GPUS"] = "0";
+                var selected = MinerCommand.Create(root, Network.Find("regtest"), LocalAddress, 4329, 128, false, true,
+                    gpuCardIds: new[] { FirstGpu, SecondGpu, FirstGpu });
+                selected.EnvironmentVariables["DVC_TEST_SELECTED_GPUS"] = "1";
+                CheckMinerChild(mine, true);
+                CheckMinerChild(selected, false);
             }
             finally
             {
                 File.Delete(executable);
                 File.Delete(stubScript);
                 File.Delete(worker);
+                File.Delete(gpuHelper);
+                File.Delete(gpuFixture);
                 Directory.Delete(runtime);
                 Directory.Delete(script);
                 Directory.Delete(native);
                 Directory.Delete(root);
+            }
+        }
+
+        private static void CheckMinerChild(ProcessStartInfo launch, bool stopDuringSync)
+        {
+            launch.EnvironmentVariables["DVC_TEST_STOP_DURING_SYNC"] = stopDuringSync ? "1" : "0";
+            using (var outputReady = new ManualResetEventSlim())
+            using (var errorReady = new ManualResetEventSlim())
+            using (var child = Process.Start(launch))
+            {
+                var output = new MinerOutput(true);
+                var logs = new List<string>();
+                var statuses = new List<string>();
+                child.OutputDataReceived += (sender, args) => {
+                    output.Add(args.Data, false);
+                    if (args.Data == "fixture GPU output") outputReady.Set();
+                };
+                child.ErrorDataReceived += (sender, args) => {
+                    output.Add(args.Data, true);
+                    if (args.Data == "fixture stderr output") errorReady.Set();
+                };
+                try
+                {
+                    child.BeginOutputReadLine();
+                    child.BeginErrorReadLine();
+                    Require(outputReady.Wait(5000) && errorReady.Wait(5000), "Both process streams must be readable while running.");
+                    Require(!child.HasExited, "The miner must wait until the parent closes its input.");
+                    output.Drain(logs.Add, statuses.Add);
+                    int expectedStatuses = stopDuringSync ? 1 : 3;
+                    Require(statuses.Count == expectedStatuses && statuses[0] == "Waiting for Keeper to finish syncing…",
+                        "The child must report a wait before active mining.");
+                    if (!stopDuringSync)
+                        Require(statuses[1] == "Waiting for a peer…" && statuses[2] == "Mining. Use Stop to finish.",
+                            "The child must report peer waiting and then active mining.");
+                    Require(logs.Contains("Mining Doodleverse regtest fixture") && logs.Contains("DVC_MINER_STATUS mining extra") &&
+                        logs.Contains("[Error] DVC_MINER_STATUS mining") && logs.Contains("[Error] fixture stderr output") &&
+                        !logs.Contains("DVC_MINER_STATUS waiting-sync"),
+                        "Only known exact status lines on stdout should be consumed.");
+
+                    output.StopReportingStatus();
+                    child.StandardInput.Close();
+                    Require(child.WaitForExit(5000) && child.ExitCode == 130, "Closing stdin must promptly stop a mining or waiting child.");
+                    child.WaitForExit();
+                    output.Drain(logs.Add, statuses.Add);
+                    Require(statuses.Count == expectedStatuses, "Late status must not replace the stopping state.");
+                    Require(logs.Contains("fixture stopped"), "The final output line was lost.");
+                }
+                finally { if (!child.HasExited) { child.Kill(); child.WaitForExit(); } }
+            }
+        }
+
+        private static void CheckGpuDiscovery(string directory, string fixture)
+        {
+            const string name = "Radeon Café 日本";
+            string first = "{\"id\":\"" + FirstGpu + "\",\"name\":\"" + name + "\",\"memoryBytes\":8589934592}";
+            string second = "{\"id\":\"" + SecondGpu + "\",\"name\":\"" + name + "\",\"memoryBytes\":17179869184}";
+            File.WriteAllText(fixture, "[" + first + "," + second + "]");
+            GpuCard[] detected = GpuDiscovery.List(directory, CancellationToken.None);
+            Require(detected.Length == 2 && detected[0].Id == FirstGpu && detected[1].Id == SecondGpu &&
+                detected[0].Name == name && detected[1].Name == name && detected[1].MemoryBytes == 17179869184,
+                "Card detection must preserve the IDs, display names and dedicated memory of identical cards.");
+            File.WriteAllText(fixture, "[]");
+            Require(GpuDiscovery.List(directory, CancellationToken.None).Length == 0, "No compatible cards must return an empty list.");
+            foreach (string invalid in new[] { "{}", "[]\n[]", "[" + first + "," + first + "]",
+                "[" + second.Replace("17179869184", "\"17179869184\"") + "]",
+                "[" + first.Replace(FirstGpu, FirstGpu.ToUpperInvariant()) + "]" })
+            {
+                File.WriteAllText(fixture, invalid);
+                Reject(() => GpuDiscovery.List(directory, CancellationToken.None));
+            }
+            File.WriteAllText(fixture, "error");
+            Reject(() => GpuDiscovery.List(directory, CancellationToken.None));
+            File.WriteAllText(fixture, "slow");
+            var elapsed = Stopwatch.StartNew();
+            try
+            {
+                GpuDiscovery.List(directory, CancellationToken.None);
+                throw new Exception("An unresponsive GPU list did not time out.");
+            }
+            catch (TimeoutException)
+            {
+                Require(elapsed.ElapsedMilliseconds < 10000, "GPU listing exceeded its timeout.");
+            }
+            using (var cancellation = new CancellationTokenSource(400))
+            {
+                try
+                {
+                    GpuDiscovery.List(directory, cancellation.Token);
+                    throw new Exception("A canceled GPU scan kept running.");
+                }
+                catch (OperationCanceledException) { }
+            }
+        }
+
+        private static void CheckGpuWorkerScope(string directory, string helper, string other)
+        {
+            var start = new ProcessStartInfo(helper, "--gpu-worker-fixture") {
+                WorkingDirectory = directory, UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true
+            };
+            using (var worker = Process.Start(start))
+            {
+                start.FileName = other;
+                using (var unrelated = Process.Start(start))
+                using (var current = Process.GetCurrentProcess())
+                {
+                    try
+                    {
+                        Require(GpuCounters.MinerProcesses(current.Id, false).SetEquals(new[] { current.Id }),
+                            "Automatic mining must keep the parent-only GPU activity scope.");
+                        Require(GpuCounters.MinerProcesses(current.Id, true).SetEquals(new[] { current.Id, worker.Id }),
+                            "Selected GPU workers must count toward GPU activity while other processes stay out.");
+                    }
+                    finally
+                    {
+                        worker.StandardInput.Close();
+                        unrelated.StandardInput.Close();
+                        if (!worker.WaitForExit(5000)) worker.Kill();
+                        if (!unrelated.WaitForExit(5000)) unrelated.Kill();
+                    }
+                }
             }
         }
 
@@ -341,15 +463,30 @@ namespace DoodleverseMiner
         private static int FakeMiner(string[] args)
         {
             string script = Path.Combine(Directory.GetCurrentDirectory(), "doodleverse-core", "windows", "mine-scrypt-cli.mjs");
-            string[] expected = { "run", "--unstable-webgpu", "--no-config", "--no-lock", "--no-prompt", "--cached-only",
-                "--allow-net=127.0.0.1", script, "--stop-on-stdin", "--engine", "gpu", "--batch", "128", "--network", "regtest",
-                "--address", LocalAddress, "--keeper", "http://127.0.0.1:4329", "--once" };
-            Require(args.Length == expected.Length, "Unexpected number of child arguments.");
+            var expected = new List<string> { "run", "--unstable-webgpu", "--no-config", "--no-lock", "--no-prompt", "--cached-only",
+                "--allow-net=127.0.0.1" };
+            bool selected = Environment.GetEnvironmentVariable("DVC_TEST_SELECTED_GPUS") == "1";
+            if (selected) expected.Add("--allow-run=./Doodleverse-Gpu.exe");
+            expected.AddRange(new[] { script, "--stop-on-stdin", "--engine", "gpu", "--batch", "128" });
+            if (selected) expected.AddRange(new[] { "--gpu-devices", FirstGpu + "," + SecondGpu });
+            expected.AddRange(new[] { "--status-lines", "--network", "regtest", "--address", LocalAddress, "--keeper", "http://127.0.0.1:4329", "--once" });
+            Require(args.Length == expected.Count, "Unexpected number of child arguments.");
             for (int index = 0; index < args.Length; index++)
                 Require(args[index] == expected[index], "Invalid child argument at index " + index);
+            bool stopDuringSync = Environment.GetEnvironmentVariable("DVC_TEST_STOP_DURING_SYNC") == "1";
+            Console.WriteLine("Mining Doodleverse regtest fixture");
+            Console.WriteLine("DVC_MINER_STATUS waiting-sync");
+            if (!stopDuringSync)
+            {
+                Console.WriteLine("DVC_MINER_STATUS waiting-peers");
+                Console.WriteLine("DVC_MINER_STATUS mining");
+            }
+            Console.WriteLine("DVC_MINER_STATUS mining extra");
             Console.WriteLine("fixture GPU output");
+            Console.Error.WriteLine("DVC_MINER_STATUS mining");
             Console.Error.WriteLine("fixture stderr output");
             Require(Console.Read() == -1, "The stop pipe contained unexpected input.");
+            Console.WriteLine("DVC_MINER_STATUS mining");
             Console.WriteLine("fixture stopped");
             return 130;
         }
@@ -357,6 +494,20 @@ namespace DoodleverseMiner
         public static int Main(string[] args)
         {
             if (args.Length > 0 && args[0] == "run") return FakeMiner(args);
+            if (args.Length == 1 && args[0] == "--list")
+            {
+                string fixture = File.ReadAllText("gpu-fixture.txt");
+                if (fixture == "slow") Thread.Sleep(20000);
+                if (fixture == "error") return 1;
+                Console.OutputEncoding = new UTF8Encoding(false);
+                Console.WriteLine(fixture);
+                return 0;
+            }
+            if (args.Length == 1 && args[0] == "--gpu-worker-fixture")
+            {
+                Require(Console.Read() == -1, "The fixture worker received unexpected input.");
+                return 0;
+            }
             CheckPayouts();
             Console.WriteLine("Passed wallet backup metadata and address checks.");
             CheckWalletCatalog();
@@ -373,12 +524,13 @@ namespace DoodleverseMiner
                 { "pid_1_luid_0x0_0x1_phys_0_eng_3_engtype_Copy", 95 },
             };
             var all = GpuCounters.Summarize(engineRows, null);
-            var miner = GpuCounters.Summarize(engineRows, 1);
-            Require(all.ThreeD == 70 && all.Compute == 51 && miner.ThreeD == 28 && miner.Compute == 51,
-                "GPU activity must combine processes only on the same engine and report the busiest engine of each type.");
+            var miner = GpuCounters.Summarize(engineRows, new HashSet<int> { 1 });
+            var multiGpuMiner = GpuCounters.Summarize(engineRows, new HashSet<int> { 1, 2 });
+            Require(all.ThreeD == 70 && all.Compute == 51 && miner.ThreeD == 28 && miner.Compute == 51 && multiGpuMiner.ThreeD == 70,
+                "GPU activity must combine the scoped processes only on the same engine and report the busiest engine of each type.");
             Console.WriteLine("Passed Windows GPU engine grouping and miner scope checks.");
             CheckProcess();
-            Console.WriteLine("Passed Windows process argument, streaming output and stop checks.");
+            Console.WriteLine("Passed GPU discovery, worker scope, and Windows miner launch, status and stop checks.");
             DesktopMinerUpdateTests.Run();
             DesktopDvcWalletTests.Run();
             DesktopKeeperStartupTests.Run();

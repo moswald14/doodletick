@@ -21,6 +21,11 @@ Use `Start-Doodleverse.cmd --headless` to run Keeper and Core in a terminal.
 The [command-line GPU miner](COMMAND-LINE.md) connects to that same Keeper and
 accepts a public DVC address for payouts.
 
+Windows Keeper bundle 0.19.14b sends the matching desktop and command-line
+miners a retry hint when Core is syncing or waiting for peers. For a Windows-only
+build, pass the Keeper source release as `--version` and the new Windows bundle
+version as `--bundle-version` to `package-windows.py`.
+
 The local page is `http://127.0.0.1:4329/scrypt.html`. This explicit loopback
 address is a browser secure context; no public HTTP wallet endpoint is opened.
 The node control port binds only to loopback, and this launcher opens no incoming
@@ -41,9 +46,10 @@ blockchain peer port. The host firewall and router control who can reach it.
 Peers must be IP:port entries, for example `192.0.2.10:38474` (documentation only),
 or bracketed IPv6 with a port. On normal mainnet startup, **Start-Doodleverse.cmd**
 reads the [Doodleverse peer directory](https://moswald14.github.io/doodletick/network.json).
-With an empty explicit peer list, it connects to the addresses listed there.
-Core verifies any published starter blocks before accepting them. An updated
-directory takes effect the next time the launcher starts.
+With an empty explicit peer list, it connects to the published peers.
+Oracle is the default public peer and the bundled fallback address if the directory is unavailable at startup.
+Core verifies published starter blocks before accepting them. Keeper refreshes
+the directory every five minutes so it can use a replacement address.
 
 The native `pepecoin-cli.exe` controls the already running node. From PowerShell
 in the extracted package, use the launcher to start the node and check its mainnet
