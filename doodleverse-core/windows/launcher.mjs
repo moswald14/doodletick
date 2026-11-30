@@ -10,6 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 const bundle = path.dirname(fileURLToPath(import.meta.url));
+const MAINNET_FALLBACK_PEERS = ['132.226.48.187:38474'];
 const checkOnly = process.argv.length === 3 && process.argv[2] === '--check';
 const stopOnly = process.argv.length === 3 && process.argv[2] === '--stop';
 const headless = process.argv.length === 3 && process.argv[2] === '--headless';
@@ -184,7 +185,7 @@ if (stopOnly) {
     await lockHandle.writeFile(JSON.stringify({ schema: 1, pid: process.pid, port: control.address().port, token }));
     for (const signal of ['SIGINT', 'SIGTERM']) { const listener = () => { requestedStop = true; void close(); }; signalListeners.push([signal, listener]); process.on(signal, listener); }
     core = await startCoreProcess({ ...coreSettings, binary: path.join(bundle, 'core', 'bin', 'pepecoind.exe'),
-      dataDir: path.join(dataDir, settings.network, 'core'), manifestFile, recoveryTip,
+      dataDir: path.join(dataDir, settings.network, 'core'), manifestFile, recoveryTip, mainnetFallbackPeers: MAINNET_FALLBACK_PEERS,
       ...(checkOnly ? { rpcPort: await unusedPort(), p2pPort: await unusedPort() } : {}),
       onUnexpectedExit: () => { console.error('The node stopped. Your data is preserved; restart the launcher.'); process.exitCode = 1; void close(); } });
     if (requestedStop || !core.healthy()) throw Error('Stopped during startup.');

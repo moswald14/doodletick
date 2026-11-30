@@ -71,6 +71,8 @@ namespace DoodleverseMinerSetup
             File.WriteAllText(data, "disposable user data");
             try
             {
+                if (Package.CompareReleases(BuildInfo.Release, "0.19.13b") >= 0)
+                    ExpectFailure<InvalidDataException>(() => ApplyFixture(installation, uninstaller, BuildInfo.Release, omitGpuWorker: true));
                 using (var zip = File.OpenRead(archive))
                 using (var worker = File.OpenRead(uninstaller))
                     Require(installation.Install(zip, worker, BuildInfo.Release).Length == 0, "Unexpected retained directory on first install.");
@@ -153,11 +155,16 @@ namespace DoodleverseMinerSetup
             }
         }
 
-        private static string[] ApplyFixture(Installation installation, string uninstaller, string release, bool badChecksum = false)
+        private static string[] ApplyFixture(Installation installation, string uninstaller, string release, bool badChecksum = false, bool omitGpuWorker = false)
         {
             var files = new Dictionary<string, byte[]> { { Package.MinerFile, File.ReadAllBytes(TestExecutable) } };
             foreach (string name in new[] { "Mine-Doodleverse.cmd", "Doodleverse-Paper-Wallet.html", "runtime/deno.exe", "README.md", "LICENSE", "THIRD_PARTY_NOTICES.md" })
                 files.Add(name, Encoding.UTF8.GetBytes("disposable " + name));
+            if (Package.CompareReleases(release, "0.19.13b") >= 0 && !omitGpuWorker)
+            {
+                files.Add("Doodleverse-Gpu.exe", Encoding.UTF8.GetBytes("disposable GPU helper"));
+                files.Add("doodleverse-core/windows/desktop-gpu-round.mjs", Encoding.UTF8.GetBytes("disposable GPU scheduler"));
+            }
             var hashes = new Dictionary<string, string>();
             using (var sha = SHA256.Create())
                 foreach (var file in files)

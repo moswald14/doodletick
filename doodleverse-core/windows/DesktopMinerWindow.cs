@@ -13,6 +13,46 @@ using CancellationTokenSource = System.Threading.CancellationTokenSource;
 
 namespace DoodleverseMiner
 {
+    internal sealed class MinerOutput
+    {
+        private readonly ConcurrentQueue<string> lines = new ConcurrentQueue<string>();
+        private readonly bool reportsStatus;
+        private bool stopping;
+
+        internal MinerOutput(bool reportsStatus) { this.reportsStatus = reportsStatus; }
+
+        internal void Add(string message, bool error)
+        {
+            if (String.IsNullOrWhiteSpace(message)) return;
+            if (message.Length > 1500) message = message.Substring(0, 1500) + "…";
+            lines.Enqueue(error ? "[Error] " + message : message);
+        }
+
+        internal void StopReportingStatus() { stopping = true; }
+
+        internal void Drain(Action<string> appendLog, Action<string> showStatus)
+        {
+            string line;
+            while (lines.TryDequeue(out line))
+            {
+                string status = reportsStatus ? StatusMessage(line) : null;
+                if (status == null) appendLog(line);
+                else if (!stopping) showStatus(status);
+            }
+        }
+
+        private static string StatusMessage(string line)
+        {
+            switch (line)
+            {
+                case "DVC_MINER_STATUS waiting-sync": return "Waiting for Keeper to finish syncing…";
+                case "DVC_MINER_STATUS waiting-peers": return "Waiting for a peer…";
+                case "DVC_MINER_STATUS mining": return "Mining. Use Stop to finish.";
+                default: return null;
+            }
+        }
+    }
+
     internal sealed class MinerWindow : Form
     {
         private const int MaxLogCharacters = 48000;
@@ -33,6 +73,7 @@ namespace DoodleverseMiner
         private readonly Button start = new Button { Text = "&MINE NOW", AutoSize = true, AccessibleName = "Mine now" };
         private readonly Button stop = new Button { Text = "&Stop", AutoSize = true };
         private readonly Button benchmark = new Button { Text = "Check &hardware", AutoSize = true };
+        private readonly Button chooseGpus = new Button { AutoSize = true };
         private readonly Button activity = new Button { Text = "GPU &activity", AutoSize = true, Margin = new Padding(2, 24, 3, 3) };
         private readonly Label walletAmount = new Label { AutoSize = true };
         private readonly Label walletBalanceDetail = new Label { AutoSize = true, Margin = new Padding(0, 0, 0, 3) };
@@ -41,7 +82,6 @@ namespace DoodleverseMiner
         private readonly Button updates = new Button { Text = "Check for &updates", AutoSize = true };
         private readonly Label updateStatus = new Label { AutoSize = true, Margin = new Padding(6, 7, 0, 0) };
         private readonly TextBox log = new TextBox();
-        private readonly ConcurrentQueue<string> lines = new ConcurrentQueue<string>();
         private readonly Timer logTimer = new Timer { Interval = 200 };
         private readonly Timer stopTimer = new Timer { Interval = 18000 };
         private readonly Timer balanceTimer = new Timer();
@@ -54,6 +94,9 @@ namespace DoodleverseMiner
         private PayoutAddress balancePayout;
         private int balancePort;
         private Process miner;
+        private MinerOutput minerOutput;
+        private string[] selectedGpuCards = new string[0];
+        private bool minerUsesSelectedGpus;
         private GpuActivityWindow activityWindow;
         private string keeperBundleFolder;
         private int keeperCheck;
@@ -132,6 +175,7 @@ namespace DoodleverseMiner
             options.Controls.Add(chooseKeeper);
             var hardware = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, WrapContents = true };
             hardware.Controls.Add(ControlGroup("Engine", engine));
+            hardware.Controls.Add(ControlGroup("GPU cards", chooseGpus));
             hardware.Controls.Add(ControlGroup("GPU memory", batch));
             hardware.Controls.Add(ControlGroup("CPU workers", cpuThreads));
             hardware.Controls.Add(activity);
@@ -213,6 +257,7 @@ namespace DoodleverseMiner
             };
             start.Click += (sender, args) => StartMiner(false);
             benchmark.Click += (sender, args) => StartMiner(true);
+            chooseGpus.Click += (sender, args) => ChooseGpuCards();
             activity.Click += (sender, args) => OpenGpuActivity();
             engine.SelectedIndexChanged += (sender, args) => UpdateControls();
             stop.Click += (sender, args) => RequestStop();
@@ -240,6 +285,7 @@ namespace DoodleverseMiner
             catch (UnauthorizedAccessException) { keeperStatus.Text = "Use Choose Keeper to set the local Keeper folder again."; }
             ResetWalletBalance(this, EventArgs.Empty);
             status.Text = "Ready. Enter a payout address or choose one in Wallet Manager.";
+            UpdateGpuSelectionLabel();
             UpdateControls();
         }
 
@@ -256,12 +302,31 @@ namespace DoodleverseMiner
         {
             bool idle = miner == null && !importing && !installingUpdate && !preparingMiner;
             address.Enabled = network.Enabled = keeperPort.Enabled = engine.Enabled = once.Enabled = idle;
-            batch.Enabled = idle && (MiningEngine)engine.SelectedIndex != MiningEngine.Cpu;
+            chooseGpus.Enabled = batch.Enabled = idle && (MiningEngine)engine.SelectedIndex != MiningEngine.Cpu;
             cpuThreads.Enabled = idle && (MiningEngine)engine.SelectedIndex != MiningEngine.Gpu;
             open.Enabled = wallets.Enabled = start.Enabled = benchmark.Enabled = chooseKeeper.Enabled = idle;
             stop.Enabled = (miner != null && !stopRequested) || (miningCheck != null && !miningCheck.IsCancellationRequested);
             updates.Enabled = !checkingUpdate;
             send.Enabled = receive.Enabled = !installingUpdate;
+        }
+
+        private void ChooseGpuCards()
+        {
+            if (!chooseGpus.Enabled) return;
+            using (var dialog = new GpuPickerDialog(AppDomain.CurrentDomain.BaseDirectory, selectedGpuCards) { Icon = Icon })
+            {
+                if (dialog.ShowDialog(this) != DialogResult.OK) return;
+                selectedGpuCards = dialog.SelectedIds;
+                UpdateGpuSelectionLabel();
+            }
+        }
+
+        private void UpdateGpuSelectionLabel()
+        {
+            int count = selectedGpuCards.Length;
+            string summary = count == 0 ? "Automatic" : count.ToString(CultureInfo.CurrentCulture) + (count == 1 ? " card selected" : " cards selected");
+            chooseGpus.Text = count == 0 ? "Automati&c…" : summary.Replace("card", "&card") + "…";
+            chooseGpus.AccessibleName = "GPU cards, " + summary;
         }
 
         private void OpenGpuActivity()
@@ -271,7 +336,8 @@ namespace DoodleverseMiner
                 activityWindow.Activate();
                 return;
             }
-            activityWindow = new GpuActivityWindow(() => miner == null || miner.HasExited ? (int?)null : miner.Id) { Icon = Icon };
+            activityWindow = new GpuActivityWindow(() => miner == null || miner.HasExited ? (int?)null : miner.Id,
+                () => minerUsesSelectedGpus) { Icon = Icon };
             activityWindow.Show(this);
         }
 
@@ -552,7 +618,8 @@ namespace DoodleverseMiner
                 var selectedEngine = (MiningEngine)engine.SelectedIndex;
                 int port = (int)keeperPort.Value;
                 var command = MinerCommand.Create(AppDomain.CurrentDomain.BaseDirectory, selected, address.Text.Trim(),
-                    port, MinerCommand.Batches[batch.SelectedIndex], checkOnly, once.Checked, selectedEngine, (int)cpuThreads.Value);
+                    port, MinerCommand.Batches[batch.SelectedIndex], checkOnly, once.Checked, selectedEngine, (int)cpuThreads.Value,
+                    selectedGpuCards);
                 if (!checkOnly)
                 {
                     miningCheck = CancellationTokenSource.CreateLinkedTokenSource(keeperLifetime.Token);
@@ -567,15 +634,20 @@ namespace DoodleverseMiner
                     }
                     miningCheck.Dispose();
                     miningCheck = null;
+                    keeperStatus.Text = "Local Keeper connected.";
                 }
-                status.Text = checkOnly ? "Checking hardware…" : "Starting Scrypt mining…";
+                status.Text = checkOnly ? "Checking hardware…" : "Requesting work from Keeper…";
                 AppendLog(checkOnly ? "Starting the offline " + engine.Text + " check." : "Starting Scrypt on the " + selected.Label + ".");
                 child = Process.Start(command);
                 if (child == null) throw new InvalidOperationException();
                 miner = child;
+                minerUsesSelectedGpus = selectedEngine != MiningEngine.Cpu && selectedGpuCards.Length > 0;
                 preparingMiner = false;
-                child.OutputDataReceived += (sender, args) => QueueLog(args.Data, false);
-                child.ErrorDataReceived += (sender, args) => QueueLog(args.Data, true);
+                // Each set of callbacks retains its own output queue, even after another run starts.
+                var output = new MinerOutput(!checkOnly);
+                minerOutput = output;
+                child.OutputDataReceived += (sender, args) => output.Add(args.Data, false);
+                child.ErrorDataReceived += (sender, args) => output.Add(args.Data, true);
                 child.BeginOutputReadLine();
                 child.BeginErrorReadLine();
                 UpdateControls();
@@ -602,6 +674,8 @@ namespace DoodleverseMiner
                     child.Dispose();
                 }
                 miner = null;
+                minerOutput = null;
+                minerUsesSelectedGpus = false;
                 preparingMiner = false;
                 stopRequested = false;
                 if (!IsDisposed)
@@ -614,22 +688,10 @@ namespace DoodleverseMiner
             }
         }
 
-        private void QueueLog(string message, bool error)
-        {
-            if (String.IsNullOrWhiteSpace(message)) return;
-            if (message.Length > 1500) message = message.Substring(0, 1500) + "…";
-            lines.Enqueue(error ? "[Error] " + message : message);
-        }
-
         private void ReadLogs()
         {
-            string line;
-            while (lines.TryDequeue(out line))
-            {
-                AppendLog(line);
-                if (!stopRequested && line.StartsWith("Mining Doodleverse ", StringComparison.Ordinal))
-                    status.Text = "Mining. Use Stop to finish.";
-            }
+            if (minerOutput != null)
+                minerOutput.Drain(AppendLog, message => status.Text = message);
         }
 
         private void AppendLog(string line)
@@ -654,6 +716,7 @@ namespace DoodleverseMiner
             }
             if (miner == null || stopRequested) return;
             stopRequested = true;
+            if (minerOutput != null) minerOutput.StopReportingStatus();
             status.Text = "Stopping. Waiting for the miner to finish.";
             UpdateControls();
             try { miner.StandardInput.Close(); }

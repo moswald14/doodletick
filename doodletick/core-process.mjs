@@ -176,6 +176,7 @@ function maintainCoreDirectory({ readDirectory, initialPeers, usePublicPeers, ca
 }
 
 export async function startCoreProcess({ binary = '/usr/local/bin/doodleverse-core', dataDir = '/data/doodleverse-core', network = 'regtest', peers = [], listen = false, loopbackPeer = false,
+  mainnetFallbackPeers = [],
   manifestFile = DEFAULT_MANIFEST, rpcPort, p2pPort, startupTimeoutMs = 60000, recoveryTip, onUnexpectedExit = () => {}, signal, now = Date.now,
   spawnProcess = spawn, rpcRequest = rpc, pause = delay, loadDirectory = loadCoreNetworkDirectory } = {}) {
   const aborted = () => Object.assign(new Error('Doodleverse node startup was cancelled. Its data was preserved.'), { name: 'AbortError', code: 'ABORT_ERR' });
@@ -209,7 +210,10 @@ export async function startCoreProcess({ binary = '/usr/local/bin/doodleverse-co
   const useDirectory = network === 'main' && !recoveryTip;
   const readDirectory = (signal, localHeight) => loadDirectory({ genesis: options.chain.hash, p2pPort: options.chain.p2p_port, signal, localHeight });
   const listing = useDirectory ? await duringStartup(readDirectory(signal)) : null;
-  const directoryPeers = options.peers.length ? [] : (listing?.peers || []);
+  const usePublicPeers = useDirectory && options.peers.length === 0;
+  const directoryPeers = usePublicPeers
+    ? (listing?.peers ?? validateCoreOptions({ network, peers: mainnetFallbackPeers }, manifest).peers)
+    : [];
   const peerArgs = options.peers.length
     ? options.peers.map(peer => `-connect=${peer}`)
     : directoryPeers.map(peer => `-addnode=${peer}`);
@@ -278,7 +282,7 @@ export async function startCoreProcess({ binary = '/usr/local/bin/doodleverse-co
         }
         if (exited) throw problem('The Doodleverse node exited during startup. Its data was preserved.');
         if (useDirectory) stopDirectoryRefresh = maintainCoreDirectory({
-          readDirectory, initialPeers: directoryPeers, usePublicPeers: options.peers.length === 0, callCore, signal,
+          readDirectory, initialPeers: directoryPeers, usePublicPeers, callCore, signal,
         });
         ready = true;
         return { network, dataDir: directory, rpcUrl: `http://127.0.0.1:${rpcNumber}`, cookieFile, close, healthy: () => ready && !exited,
