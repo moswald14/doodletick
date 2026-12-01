@@ -147,10 +147,9 @@ export function createJazzWorld({ fetchImpl = (...args) => fetch(...args), now =
     const report = { status: cities.length ? (weather.error || stamp - weather.fetchedAt >= JAZZ_WEATHER_REFRESH_MS ? 'cached' : 'fresh') : 'unavailable', cities, source: 'Open-Meteo', fetchedAt: weather.fetchedAt };
     const date = value => new Intl.DateTimeFormat('en-US', { month: 'long', day: 'numeric', timeZone: 'UTC' }).format(value);
     const newsText = news.headline ? `${news.status === 'cached' ? 'News refresh unavailable. Cached ' : ''}${news.source} headline, ${date(news.publishedAt)}: ${news.headline}.` : 'No recent good-news headline is available from our sources.';
-    const clockText = `Doodle clock color: hexadecimal ${color.hex.slice(1).split('').join(' ')}.`;
     const weatherText = () => report.cities.length ? `${report.status === 'cached' ? `Weather refresh unavailable. Cached model, ${Math.max(0, Math.round((stamp - Math.min(...report.cities.map(city => city.modelAt))) / 60000))} minutes old` : 'Open-Meteo modeled weather'}: ${report.cities.map(city => `${city.name}, ${Math.round(city.temperature)} degrees Celsius, ${city.condition}`).join('; ')}.` : 'World weather is unavailable right now.';
-    let text = `${newsText} ${weatherText()} ${clockText}`;
-    if (text.length > 650 && report.cities.length > 2) { report.cities = report.cities.slice(0, 2); text = `${newsText} ${weatherText()} ${clockText}`; }
+    let text = `${newsText} ${weatherText()}`;
+    if (text.length > 650 && report.cities.length > 2) { report.cities = report.cities.slice(0, 2); text = `${newsText} ${weatherText()}`; }
     const sourceUrls = [];
     if (news.url) sourceUrls.push({ label: news.source, url: news.url });
     if (report.cities.length) sourceUrls.push({ label: 'Open-Meteo weather model', url: JAZZ_WORLD_WEATHER_URL }, { label: 'Open-Meteo · CC BY 4.0', url: JAZZ_WORLD_WEATHER_CREDIT_URL });

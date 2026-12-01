@@ -26,6 +26,7 @@ test('world briefs stay idle until requested, fetch fixed sources, rotate geogra
   assert.deepEqual(second.weather.cities.map(city => city.name), ['Nairobi', 'Tokyo', 'Sydney']);
   assert.equal(first.color.hex, tickAt(START).color); assert.equal(first.color.index, tickAt(START).index);
   assert.match(first.text, /modeled weather/); assert(first.text.length <= 650); assert(second.text.length <= 650);
+  assert.doesNotMatch(first.text, /Doodle clock color/i);
   assert.equal(first.sourceUrls[0].url, first.news.url); assert(first.sourceUrls.some(source => source.label.includes('CC BY 4.0')));
   assert.deepEqual(new Set(env.calls.map(call => new URL(call.url).hostname)), new Set(['www.nasa.gov', 'news.un.org', 'api.open-meteo.com']));
   for (const call of env.calls) { assert.equal(call.options.credentials, 'omit'); assert.equal(call.options.referrerPolicy, 'no-referrer'); assert.equal(call.options.redirect, 'error'); }

@@ -1,5 +1,5 @@
 name: Doodle Tick Keeper
-version: "0.19.9b"
+version: "0.19.15b"
 image: "ghcr.io/moswald14/doodletick-{arch}"
 slug: doodletick
 description: Creator vault, native DVC mining and payments, garden and direct peer arcade

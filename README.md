@@ -1,4 +1,4 @@
-# Doodle Tick · 0.19.9b
+# Doodle Tick · 0.19.15b
 
 **Windows Miner 0.19.12b** starts your configured local Keeper when you open the miner or start a mining run. Get setup from the [Windows release](https://github.com/moswald14/doodletick/releases/tag/windows-0.19.12b) or see the [Windows miner guide](doodleverse-core/windows/DESKTOP-MINER.md).
 

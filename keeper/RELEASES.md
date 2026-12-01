@@ -1,3 +1,9 @@
+## 0.19.15b — Piper Joe and Jazz moods
+
+- Chad uses the bundled Piper Joe model on Home Assistant and signs off with “This is Chad with Doodle Jazz.” The band keeps playing while the announcement is prepared.
+- Balanced, Sleepy, Focus and Uppy guide manual and hourly shuffles. A mood change starts with a mix in the current genre. Manual tempo stays available.
+- The local audio stream keeps playing when online casting disconnects. Casting retries independently.
+
 ## 0.19.9b — Pi block relay and Windows hardware controls
 
 Home Assistant Keeper can advertise and serve the public mainnet block history through the existing Coin Node discovery network. The Windows miner offers GPU, CPU, or both and displays live 3D and Compute activity in a floating window.

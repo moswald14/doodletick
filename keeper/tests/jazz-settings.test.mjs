@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DJ_STYLES } from '../public/jazz-core.mjs';
 import { djShuffleSettings, djSuggestKey } from '../public/jazz-settings.mjs';
-import { JAZZ_ARRANGEMENT_DEFAULTS } from '../public/jazz-radio-contract.mjs';
+import { JAZZ_ARRANGEMENT_DEFAULTS, JAZZ_MOODS, validateRadioSettings } from '../public/jazz-radio-contract.mjs';
 
 const keys = ['style', 'tempo', 'swing', 'room', 'piano', 'bass', 'drums'];
 const styles = Object.keys(DJ_STYLES);
@@ -28,7 +28,7 @@ test('shuffle is deterministic for uint32 seeds and leaves its input untouched',
 test('every bundle fits the controls and keeps its trio balanced and its style coherent', () => {
   for (const currentStyle of styles) for (let seed = 0; seed < 2048; seed++) {
     const choice = djShuffleSettings(initial(currentStyle), seed);
-    assert.deepEqual(Object.keys(choice).sort(), [...keys, ...Object.keys(JAZZ_ARRANGEMENT_DEFAULTS), 'label'].sort());
+    assert.deepEqual(Object.keys(choice).sort(), [...keys, ...Object.keys(JAZZ_ARRANGEMENT_DEFAULTS), 'label', 'mood'].sort());
     assert(styles.includes(choice.style));
     assert(typeof choice.label === 'string' && choice.label.length > 0 && choice.label.length <= 40);
     assert(!/[\r\n<>]/.test(choice.label));
@@ -58,6 +58,29 @@ test('every bundle fits the controls and keeps its trio balanced and its style c
       assert(choice.tempo >= 80 && choice.tempo <= 145);
     }
   }
+});
+
+test('mood limits random tempos in every genre while retaining variation and straight grooves', () => {
+  for (const current of styles.map(initial)) {
+    const mixes = {};
+    for (const mood of ['sleepy', 'focus', 'uppy']) {
+      const { low, high, spread } = JAZZ_MOODS[mood], tempo = Math.floor((low + high) / 2);
+      mixes[mood] = Array.from({ length: 100 }, (_, seed) => djShuffleSettings({ ...current, mood, tempo }, seed, { keepStyle: true }));
+      assert(new Set(mixes[mood].map(mix => mix.tempo)).size > 2);
+      for (const mix of mixes[mood]) {
+        assert.equal(mix.style, current.style);
+        assert.equal(mix.mood, mood);
+        assert(mix.tempo >= low && mix.tempo <= high && Math.abs(mix.tempo - tempo) <= spread);
+        if (DJ_STYLES[mix.style].straight) assert.equal(mix.swing, 50);
+      }
+    }
+    assert(Math.max(...mixes.sleepy.map(mix => mix.drums)) < Math.min(...mixes.uppy.map(mix => mix.drums)));
+    assert(Math.min(...mixes.sleepy.map(mix => mix.room)) > Math.max(...mixes.uppy.map(mix => mix.room)));
+  }
+  assert.equal(validateRadioSettings(initial('swing')).mood, 'balanced');
+  assert.equal(djShuffleSettings({ ...initial('swing'), mood: 'uppy', drums: 0 }, 42).drums, 0);
+  assert.equal(validateRadioSettings({ ...initial('swing'), mood: 'sleepy', tempo: 140 }).tempo, 140);
+  assert.throws(() => validateRadioSettings({ ...initial('swing'), mood: 'constructor' }), /mood/);
 });
 
 test('shuffle preserves meter, phrase length, beat-only, key lock and learned-preference choices', () => {

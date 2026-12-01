@@ -1,3 +1,9 @@
+# 0.19.15b — Piper Joe and Jazz moods
+
+- Home Assistant generates Chad’s voice locally with Piper Joe.
+- Balanced, Sleepy, Focus and Uppy guide the tempo and feel of a shuffle.
+- The local Jazz stream keeps playing when online casting is unavailable.
+
 # 0.19.9b — Pi relay and GPU + CPU mining
 
 - Enable the public block relay in the app configuration to serve verified mainnet blocks directly from the Pi.

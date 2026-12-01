@@ -23,7 +23,9 @@ No microphone, camera, display capture, streaming account, creator vault or wall
 | Latin | Afro-Cuban-inspired 2-3 son clave, anticipated bass and montuno-style comping. |
 | Jazz funk | Minor/dominant vamps, sixteenth syncopation and a backbeat. |
 
-**Shuffle the trio** chooses a correlated mellow, warm or bright variation of tempo, feel, room and instrument balance. It usually stays in the current genre and sometimes chooses another. **Undo shuffle** restores the previous arrangement. Manual genre changes select that genre's starting tempo and feel. Bossa, Latin and funk retain straight timing. Tempo stays within 55-180 BPM. **New set** changes the seed and musical phrase.
+**Mood** guides manual and hourly shuffles. **Sleepy** uses 55–82 BPM with softer drums and more room. **Focus** uses 84–112 BPM and makes smaller changes between grooves. **Uppy** uses 118–156 BPM with a stronger beat and less room. **Balanced** gives the original shuffle its full tempo range. Choosing a mood queues a mix in the current genre. You can still adjust tempo directly. **Undo shuffle** restores the previous arrangement.
+
+The shuffle usually stays in the current genre and sometimes chooses another. Manual genre changes select that genre's starting tempo and feel. Bossa, Latin and funk retain straight timing. **New set** changes the seed and musical phrase.
 
 The three original styles keep their performed musical events. New genres retain the call/repeat/answer/cadence approach with rests. Rootless piano shapes move between nearby thirds, sevenths and color tones. These are original synthesized arrangements, not recordings or claims to reproduce a specific musician.
 
@@ -68,19 +70,21 @@ Voice preparation runs separately from the live audio clock. The Keeper saves re
 
 The **Let others listen** panel provides a VDO.Ninja listener link. Anyone with the link can hear the current broadcast, including its voice updates. Keep it private if you want a private audience. The same station link is retained after normal restarts. Stopping ends delivery; starting the same station makes that link usable again.
 
+**Listen here** plays from the Keeper over your home network. Local audio keeps going when the online casting connection is unavailable. Casting retries while Jazz plays.
+
 Home Assistant supplies its own 48 kHz stereo PCM to native WebRTC. Opus targets 128 kbps; actual channels and bandwidth depend on negotiation and network conditions. Each listener needs a peer connection and bandwidth. The panel distinguishes advertisement from observed outgoing audio counters; a signaling connection alone does not establish audio delivery.
 
 VDO.Ninja's fixed public signaling and TURN-discovery services are contacted when broadcasting starts. Direct WebRTC can disclose network addresses to peers; a relay can carry encrypted traffic when needed. The integration sends original music and enabled announcer speech. It does not send the Keeper URL, vault, private rooms, keys, saved chord library or API account. Home Assistant remains behind its authenticated ingress, with no new host ports, devices or administrative API permissions.
 
 ## Optional voice
 
-Switch **Voice updates on the broadcast** on to hear short setting announcements and, about every fifteen minutes, a world brief with constructive dated headlines, modeled world weather and the current Doodle clock color. Multiple quick adjustments are combined. Music ducks under speech. Turning voice off clears pending announcements.
+Switch **Voice updates on the broadcast** on to hear Chad’s announcements and, about every fifteen minutes, a world brief with constructive headlines and modeled weather. Jazz prepares the whole speech clip while the music plays and lowers the band for the finished announcement. Chad signs off with “This is Chad with Doodle Jazz.”
 
-Voice is synthesized offline with eSpeak NG and FFmpeg; it does not use an OpenAI account. The app fetches fixed NASA and United Nations RSS sources and filters for recent constructive headlines. A brief quotes at most 22 headline words and includes source links and dates. No qualifying recent story means an explicit unavailable message. Weather rotates modeled conditions for New York, Rio de Janeiro, London, Nairobi, Tokyo and Sydney, in Celsius, with Open-Meteo attribution. There is no device geolocation. Current model times and cache ages are checked, and unavailable or cached data is labeled. This is a light announcer, not an emergency weather service or a comprehensive news report.
+Home Assistant builds include the Piper Joe model. Chad’s speech is generated on the Keeper. If the neural voice fails, the status shows the local eSpeak NG fallback. Fresh world briefs need a connection to NASA, the United Nations and Open-Meteo. The Keeper labels cached or unavailable reports.
 
 The latest speech and source links are visible under **Latest world update & sources**. Source requests are bounded and cached. No arbitrary client text or URL can be submitted to the announcer.
 
-With the broadcast running and voice switched on, **Test voice** queues a fixed announcer line. Its status shows preparation and the most recent successful synthesis time, or an error. A successful synthesis check means speech audio was prepared; hear the line through **Listen here** or a connected cast listener to check the actual output. Local mute or a paused listener can hide speech even while the station is broadcasting it. This check does not establish a working OpenAI account.
+With the broadcast running and voice switched on, **Test voice** queues a short announcer line. Its status shows the voice used and the latest successful synthesis. Listen through **Listen here** or a connected cast listener.
 
 ## Chord receipts and I dig this!
 
@@ -100,8 +104,8 @@ The private library is included in Home Assistant's cold app backups. It never s
 
 ## Runtime and fallback
 
-Home Assistant images include FFmpeg, eSpeak NG and the lockfile-pinned native WebRTC package. The vendored patched VDO.Ninja SDK retains its MPL source/license; native dependency and codec notices are in `jazz-stream-deps/`. Images are checked on Linux amd64 and aarch64 before release and published at versioned GHCR addresses. Home Assistant pulls the checked image for its architecture instead of compiling Core on the Pi.
+Home Assistant images include Piper Joe, FFmpeg, the eSpeak NG fallback and the lockfile-pinned native WebRTC package. The voice engine and model are verified during the build. The vendored VDO.Ninja SDK and native codec notices are in `jazz-stream-deps/`.
 
-The ordinary desktop/Pi Keeper still defaults to browser-local playback, preserving its standalone workflow and no required native dependencies. In that mode the page must stay open and the computer awake; local pause/mute also affect its optional browser cast. Do not interpret that fallback as server radio. The pinned native WebRTC library has a reproduced teardown crash on Windows and Linux. It now runs in a dedicated child that has no Keeper identity or journal state. After an acknowledged resource stop, Keeper deliberately terminates that owned child and waits for its exit; unexpected worker failures trigger station recovery. The canary checks real audio and a clean non-native Keeper/service exit, without claiming clean native-library teardown. The always-on backend is delivered through the checked Home Assistant image.
+The ordinary desktop/Pi Keeper defaults to browser-local playback. In that mode the page must stay open and the computer awake. The Home Assistant station runs continuously and isolates the WebRTC worker so casting can reconnect independently of local listening.
 
 See [VALIDATION.md](VALIDATION.md) for measured checks and remaining limits, and [RELEASES.md](RELEASES.md) for release changes. Physical speaker output, cross-network reception and overnight operation need their own evidence.

@@ -46,7 +46,22 @@
     <details><summary>Saved passages · listen again</summary><p id="library-status" role="status"></p><div id="saved-chords"></div></details>
   </section>
   <section class="jazz-tools" aria-label="Shuffle and live casting">
-    <div class="jazz-tool"><h2>A NEW WAY TO PLAY</h2><p>Tempo, feel, room and trio balance move together. Your volume stays where you set it.</p><div class="jazz-tool-actions"><button type="button" id="shuffle-settings">Shuffle the trio</button><button type="button" id="undo-shuffle" hidden>Undo shuffle</button></div><p id="shuffle-info" role="status" aria-live="polite">A little structure. A little surprise.</p></div>
+    <div class="jazz-tool">
+      <h2>SHUFFLE THE TRIO</h2>
+      <div class="jazz-tool-actions">
+        <label for="jazz-mood">Mood</label>
+        <select id="jazz-mood" aria-describedby="jazz-mood-description">
+          <option value="balanced">Balanced</option>
+          <option value="sleepy">Sleepy</option>
+          <option value="focus">Focus</option>
+          <option value="uppy">Uppy</option>
+        </select>
+        <button type="button" id="shuffle-settings">Shuffle</button>
+        <button type="button" id="undo-shuffle" hidden>Undo shuffle</button>
+      </div>
+      <p id="jazz-mood-description">All tempos and mix styles</p>
+      <p id="shuffle-info" role="status" aria-live="polite"></p>
+    </div>
     <div class="jazz-tool"><h2>LET OTHERS LISTEN</h2><p>Free audio casting with VDO.Ninja. Sends only this Jazz player’s sound.</p><div class="jazz-tool-actions"><button type="button" id="cast-jazz" disabled>Cast Jazz live</button><button type="button" id="stop-cast" hidden>Stop casting</button></div><p id="cast-status" role="status" aria-live="polite">Play Jazz, then start a cast to get a listener link.</p><p id="cast-meter" class="cast-meter"></p>
     <div id="cast-link-row" hidden><label for="cast-link">Listener link</label><input type="url" id="cast-link" readonly spellcheck="false"><div class="jazz-tool-actions"><button type="button" id="cast-copy">Copy listener link</button><a id="cast-listen" href="#" target="_blank" rel="noopener noreferrer">Open listener page ↗</a></div><p>Anyone with this link can listen. Keep Jazz open and this device awake. Pause or Mute also silences the cast; Stop Jazz ends it.</p></div></div>
   </section>

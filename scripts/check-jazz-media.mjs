@@ -80,23 +80,26 @@ if (!process.argv.includes('--skip-voice')) {
   const voice = new JazzVoice();
   try {
     assert.equal(voice.status().lastSuccessAt,null); assert.equal(voice.status().attempts,0);
-    const first = await verifySpeech(voice, 'Doodle Jazz is on the air. The Doodle clock color is hexadecimal F F zero zero zero zero.', 1);
+    const first = await verifySpeech(voice, 'The tenor sax just joined the band. We are at ninety-six beats per minute. This is Chad with Doodle Jazz.', 1);
     const second = await verifySpeech(voice, 'This is the Doodle Jazz voice check.', 2);
+    assert.equal(first.model,'Piper Joe'); assert.equal(first.fallbackCode,null);
+    assert.equal(second.model,'Piper Joe'); assert.equal(second.fallbackCode,null);
     assert(second.lastSuccessAt >= first.lastSuccessAt);
-  } finally { voice.close(); }
-  console.log('Offline voice produced nonzero stereo PCM on two announcements and recorded synthesis success.');
+  } finally { await voice.close(); }
+  console.log('Piper Joe produced offline stereo PCM for two complete announcements.');
   if (process.platform === 'linux') {
     // The release image installs both tools in /usr/bin. Verify that a restricted
     // service PATH still recovers using only these fixed packaged locations.
-    const commands = [], fallback = new JazzVoice({ spawnImpl: (command,args,options) => {
+    const commands = [], fallback = new JazzVoice({ piperSpeech: false, spawnImpl: (command,args,options) => {
       commands.push(command);
       return spawn(command,args,{...options,env:{...process.env,PATH:'/__keeper_jazz_voice_canary_missing_path__'}});
     } });
     try {
-      await verifySpeech(fallback, 'The packaged offline voice works with a restricted service path.', 1);
+      const status = await verifySpeech(fallback, 'The basic offline voice works with a restricted service path.', 1);
+      assert.equal(status.model,'eSpeak NG');
       assert.deepEqual(commands,['espeak-ng','/usr/bin/espeak-ng','ffmpeg','/usr/bin/ffmpeg']);
-    } finally { fallback.close(); }
-    console.log('Linux packaged voice recovered through fixed installed paths with no PATH lookup available.');
+    } finally { await fallback.close(); }
+    console.log('The basic offline voice works through fixed installed paths with a restricted PATH.');
   }
 } else console.log('Offline voice check explicitly skipped on this development host. Release CI must run it.');
 console.log('Real synthesized music encoded and decoded, and the ongoing local listening stream produced MP3.');

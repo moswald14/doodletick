@@ -16,6 +16,7 @@ import { createJazzLearning, jazzLearningPassage } from './jazz-learning.mjs';
 import { createJazzVoices } from './jazz-voices.mjs';
 
 const rate = 48000, frameSize = 480, freshSeed = () => randomBytes(4).readUInt32LE() || 1;
+const chadSignoff = 'This is Chad with Doodle Jazz.';
 const error = (message, status = 400) => Object.assign(new Error(message), { status });
 function makeInvitation() {
   const streamID = 'DoodleJazz' + randomBytes(16).toString('hex'), password = randomBytes(16).toString('hex');
@@ -64,7 +65,8 @@ export async function createJazzRadio({ dataDir, signer, enabled = false, now = 
   try { saved = validateState(await readJazzJson(statePath)); }
   catch (e) { if (e.code !== 'ENOENT') storageError = 'Jazz station settings need recovery. Your saved files have been preserved.'; }
   const unreadableStation = storageError !== null;
-  let renderer, bank, transport, monitor, room, timer, announceTimer, running = false, starting = false, closing = false;
+  let renderer, bank, monitor, room, timer, castTimer, announceTimer, transport = null, castReady = false;
+  let running = false, starting = false, closing = false;
   let generation = 0, lastInfo = null, namingEvent = null, namingSequence = 0, infoEvents = [], recent = [], current = null, ordinal = 0;
   let audibleVoices = null, queuedVoices = null, previousBeatOnly = false;
   let voiceBootError = null;
@@ -90,7 +92,7 @@ export async function createJazzRadio({ dataDir, signer, enabled = false, now = 
     if (speaking || voiceSamples) { pendingSpeech = text; return; }
     const token = generation; speaking = true;
     return remember((async () => {
-      try { const result = await voice.synthesize(text); if (result && running && saved.voice && generation === token) { voiceSamples = result.samples; voiceAt = 0; } }
+      try { const result = await voice.synthesize(text + ' ' + chadSignoff); if (result && running && saved.voice && generation === token) { voiceSamples = result.samples; voiceAt = 0; } }
       catch { /* Voice is optional. Its failure must never interrupt the music. */ }
       finally { speaking = false; }
     })());
@@ -116,13 +118,13 @@ export async function createJazzRadio({ dataDir, signer, enabled = false, now = 
   }
   function settingsAnnouncement(reason) {
     clearTimeout(announceTimer);
-    announceTimer = setTimeout(() => announce(`${reason} ${DJ_STYLES[saved.settings.style].name}, ${saved.settings.tempo} beats per minute. The Doodle clock color is ${tickAt(now()).color}.`), 1200);
+    announceTimer = setTimeout(() => announce(`${reason} ${DJ_STYLES[saved.settings.style].name}, ${saved.settings.tempo} beats per minute.`), 1200);
     announceTimer.unref?.();
   }
   function worldAnnouncement() {
     if (!saved.voice || !running || speaking) return;
     lastWorldAt = now(); const token = generation;
-    remember((async () => { try { const brief = await world.brief(); if (generation !== token || !running) return; lastBrief = brief; announce(brief.text); } catch { announce(`World updates are unavailable at the moment. The Doodle clock color is ${tickAt(now()).color}.`); } })());
+    remember((async () => { try { const brief = await world.brief(); if (generation !== token || !running) return; lastBrief = brief; announce(brief.text); } catch { announce('World updates are unavailable at the moment.'); } })());
   }
   function applySettings(settings, newSet = false) {
     saved.settings = validateRadioSettings(settings); saved.revision++;
@@ -193,8 +195,12 @@ export async function createJazzRadio({ dataDir, signer, enabled = false, now = 
     }
     recordPcm(music, infoEvents, frameStart); renderedFrames += frameSize;
     if (!speaking && !voiceSamples && pendingSpeech) { const next = pendingSpeech; pendingSpeech = null; announce(next); }
-    if (transport?.writeFrame(output) === false) throw new Error('The server cast needs reconnection.');
     monitor?.writeFrame(output);
+    if (castReady) {
+      const active = transport;
+      try { if (active.writeFrame(output) === false) reconnectCast(generation, active); }
+      catch { reconnectCast(generation, active); }
+    }
   }
   function periodic() {
     if (saved.neverStop && saved.nextShuffleAt !== null && now() >= saved.nextShuffleAt) {
@@ -218,10 +224,36 @@ export async function createJazzRadio({ dataDir, signer, enabled = false, now = 
     }, Math.max(1, Math.min(10, nextFrameAt - performance.now())));
   }
   async function haltResources() {
-    running = false; generation++; clearTimeout(timer); clearTimeout(announceTimer); voiceSamples = null; pendingSpeech = null;
+    running = false; generation++; clearTimeout(timer); clearTimeout(castTimer); clearTimeout(announceTimer);
+    castReady = false; voiceSamples = null; pendingSpeech = null;
     for (const job of jobs.values()) if (job.status === 'collecting') { job.status = 'failed'; job.message = 'The passage ended before eight chords were recorded. Your saved recordings are safe.'; }
     const activeTransport = transport, activeMonitor = monitor; transport = null; monitor = null; renderer = null;
     await Promise.allSettled([activeTransport?.stop(), activeMonitor?.close()]);
+  }
+  function reconnectCast(token, active) {
+    if (closing || !running || generation !== token || transport !== active) return;
+    castReady = false; transport = null;
+    transportState = { phase: 'offline', advertised: false, message: 'Local Jazz is playing. Online casting will retry when available.' };
+    if (active) remember(Promise.resolve().then(() => active.stop()));
+    if (automatic) {
+      castTimer = setTimeout(() => startCast(token), 15000);
+      castTimer.unref?.();
+    }
+  }
+  function startCast(token) {
+    if (!running || closing || generation !== token) return;
+    remember((async () => {
+      let active = null;
+      try {
+        active = transportFactory({ invitation: saved.invitation });
+        transport = active;
+        await active.start({ onstate: state => {
+          if (token !== generation || transport !== active) return;
+          if (state.phase === 'error') reconnectCast(token, active); else transportState = state;
+        } });
+        if (token === generation && transport === active) castReady = true;
+      } catch { reconnectCast(token, active); }
+    })());
   }
   async function startSource() {
     requireEnabled(); if (running || starting) return; starting = true; lastError = null;
@@ -253,18 +285,16 @@ export async function createJazzRadio({ dataDir, signer, enabled = false, now = 
       const token = ++generation; let monitorFailed = false;
       monitor = await monitorFactory({ onFailure: () => {
         if (generation !== token) return; monitorFailed = true;
-        if (running) remember(recover('The listening encoder is restarting.'));
-      } });
-      transport = transportFactory({ invitation: saved.invitation });
-      await transport.start({ onstate: state => {
-        if (generation !== token) return;
-        transportState = state;
-        if (running && state.phase === 'error') remember(recover('Jazz is reconnecting its listener stream.'));
+        if (running && !starting) remember(recover('The listening encoder is restarting.'));
       } });
       if (monitorFailed) throw new Error('The listening encoder stopped during startup.');
       running = true; startedAt = now(); nextFrameAt = performance.now();
+      startCast(token);
+      if (monitorFailed) throw new Error('The listening encoder stopped during startup.');
       saved.running = true; if (saved.neverStop && saved.nextShuffleAt === null) saved.nextShuffleAt = now() + JAZZ_HOUR;
-      await persist(); schedule(token); if (saved.voice) worldAnnouncement();
+      await persist();
+      if (monitorFailed) throw new Error('The listening encoder stopped during startup.');
+      schedule(token); if (saved.voice) worldAnnouncement();
     } catch { await haltResources(); lastError = 'Jazz could not start its server broadcast. Check the app connection and audio dependencies, then try Start again.'; throw error(lastError, 503); }
     finally { starting = false; }
   }
@@ -297,7 +327,14 @@ export async function createJazzRadio({ dataDir, signer, enabled = false, now = 
       catch { lastError = 'The broadcast is stopped for this run, but Keeper could not save that choice. It may resume after a restart. Free storage and press Stop again; existing recordings are preserved.'; throw error(lastError, 503); }
       return service.status();
     }); },
-    settings(input) { return serialized(async () => { requireEnabled(); applySettings(input); await persist(); settingsAnnouncement('The Jazz settings changed.'); return service.status(); }); },
+    settings(input) { return serialized(async () => {
+      requireEnabled();
+      const next = validateRadioSettings(input);
+      if (!Object.hasOwn(input, 'mood')) next.mood = saved.settings.mood;
+      const changeMood = next.mood !== saved.settings.mood && next.mood !== 'balanced';
+      applySettings(changeMood ? djShuffleSettings(next, freshSeed(), { keepStyle: true }) : next);
+      await persist(); settingsAnnouncement('The Jazz settings changed.'); return service.status();
+    }); },
     shuffle() { return serialized(async () => { requireEnabled(); await shuffle('The players have a new arrangement.'); return service.status(); }); },
     newSet() { return serialized(async () => { requireEnabled(); applySettings(saved.settings, true); await persist(); settingsAnnouncement('A fresh improvisation is beginning.'); return service.status(); }); },
     neverStop(value) { return serialized(async () => {
@@ -315,7 +352,7 @@ export async function createJazzRadio({ dataDir, signer, enabled = false, now = 
     testVoice() { return serialized(async () => {
       requireEnabled(); if (!running || !saved.voice) throw error('Start Jazz and switch voice on before testing it.', 409);
       if (speaking || voiceSamples) throw error('An announcement is already playing. Try the voice test again shortly.', 409);
-      await announce(`The Jazz voice is ready. The band is playing ${DJ_STYLES[saved.settings.style].name}. The Doodle clock color is ${tickAt(now()).color}.`);
+      await announce(`The Jazz voice is ready. The band is playing ${DJ_STYLES[saved.settings.style].name}.`);
       return service.status();
     }); },
     async learnNamed({ id, context }) {
@@ -374,8 +411,10 @@ export async function createJazzRadio({ dataDir, signer, enabled = false, now = 
     // Deterministic clock/audio advancement is injected in tests; production uses schedule().
     advance(frames = 1) { if (automatic || !Number.isInteger(frames) || frames < 1 || frames > 500) throw new Error('Manual rendering is disabled.'); for (let i = 0; i < frames; i++) renderFrame(); periodic(); },
     async close() {
-      closing = true; voiceBuild.abort(); playerVoices.close(); clearTimeout(timer); clearTimeout(announceTimer); world.close?.(); voice.close(); await chain; await haltResources();
-      await Promise.allSettled([...tasks]); await captureChain; await persistence; await library.close(); await learning.close();
+      closing = true; voiceBuild.abort(); playerVoices.close(); clearTimeout(timer); clearTimeout(announceTimer); world.close?.();
+      const voiceCleanup = voice.close();
+      await chain; await haltResources();
+      await Promise.allSettled([...tasks, voiceCleanup]); await captureChain; await persistence; await library.close(); await learning.close();
     }
   };
   if (enabled) {

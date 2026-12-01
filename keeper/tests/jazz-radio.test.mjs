@@ -42,7 +42,12 @@ async function fixture(t, options = {}) {
   };
   async function open(overrides = {}) {
     const world = { closed: false, async brief() { worlds.push(time); return { text: 'Fixture world update.', sourceUrls: [] }; }, close() { this.closed = true; } };
-    const voice = { closed: false, async synthesize(text) { voiceCalls.push(text); if (options.voiceFailure) throw Error('Injected optional voice failure'); return { samples: new Int16Array(48000 * 2 * 35).fill(14000), sampleRate: 48000, channels: 2 }; }, status() { return { available: true, busy: false, queued: 0, error: '' }; }, close() { this.closed = true; } };
+    const voice = { closed: false, async synthesize(text) {
+      voiceCalls.push(text);
+      if (options.voiceFailure) throw Error('Injected optional voice failure');
+      if (options.voiceGate) await options.voiceGate;
+      return { samples: new Int16Array(48000 * 2 * 35).fill(14000), sampleRate: 48000, channels: 2 };
+    }, status() { return { available: true, busy: false, queued: 0, error: '' }; }, close() { this.closed = true; } };
     radio = await createJazzRadio({ dataDir, signer, enabled: options.enabled !== false, now: () => time,
       transportFactory, monitorFactory, automatic: false, bankFactory: () => bank, world, voice,
       encoder: async samples => { encoded.push(samples.slice()); if (options.encoder) return options.encoder(samples); const bytes = Buffer.alloc(256, encoded.length); bytes.write('ID3'); return bytes; }, ...overrides });
@@ -164,17 +169,59 @@ test('voice is optional and is mixed into the cast without becoming part of a ke
   await radio.voice(false); env.advance(0.1); assert(env.transports[0].lastFrame.every(value => value === 0)); assert.equal(radio.status().running, true);
 });
 
-test('a failed optional voice or terminal transport never silently stops the musical service', async t => {
+test('optional voice and terminal casting failures leave local audio uninterrupted', async t => {
   const env = await fixture(t, { voiceFailure: true }), radio = await env.open(); await radio.start(); await radio.voice(true); await flush();
   env.advance(1); assert.equal(radio.status().running, true); assert(env.transports[0].energy > 0);
-  env.transports[0].fail(); await until(() => !radio.status().running, 'terminal cast failure recovery');
-  assert.equal(env.transports[0].stopped, true); await radio.start(); env.advance(0.1); assert.equal(radio.status().running, true); assert.equal(env.transports.length, 2); assert.equal(env.transports[1].frames, 10);
+  env.transports[0].fail(); await until(() => env.transports[0].stopped, 'terminal cast failure cleanup');
+  env.advance(1);
+  assert.equal(radio.status().running, true);
+  assert.equal(radio.status().transport.phase, 'offline');
+  assert.equal(radio.status().seconds, 2);
+  assert.equal(env.monitors.length, 1);
+  assert.equal(env.monitors[0].frames, 200);
+  assert.equal(env.transports[0].frames, 100);
 });
 
-test('a failed start releases resources and a retry keeps the same station identity', async t => {
-  const env = await fixture(t, { failStart: true }), radio = await env.open(); await assert.rejects(radio.start(), error => error.status === 503);
-  assert.equal(radio.status().running, false); assert.equal(env.transports[0].stopped, true); assert.equal(env.monitors[0].closed, true);
-  const invitation = env.transports[0].invitation; await radio.start(); assert.equal(radio.status().running, true); assert.deepEqual(env.transports[1].invitation, invitation);
+test('Keeper opens offline and delivers Chad only after his entire clip is ready', async t => {
+  const gate = Promise.withResolvers();
+  const env = await fixture(t, { failStart: true, voiceGate: gate.promise }), radio = await env.open();
+  try {
+    await radio.settings({ ...JAZZ_DEFAULT_SETTINGS, piano: 0, bass: 0, drums: 0, room: 0 });
+    await radio.start();
+    await radio.voice(true);
+    await until(() => env.voiceCalls.length === 1 && env.transports[0].stopped);
+    assert.equal(radio.status().transport.phase, 'offline');
+    assert.match(env.voiceCalls[0], /This is Chad with Doodle Jazz\.$/);
+    env.advance(1);
+    assert(env.monitors[0].lastFrame.every(value => value === 0));
+    gate.resolve();
+    await flush();
+    env.advance(1);
+    assert(env.monitors[0].lastFrame.some(value => value !== 0));
+    assert.equal(radio.status().seconds, 2);
+    const invitation = env.transports[0].invitation;
+    await radio.stop(); await radio.start();
+    assert.deepEqual(env.transports[1].invitation, invitation);
+  } finally { gate.resolve(); }
+});
+
+test('a selected mood persists through restart and constrains manual and hourly shuffle', async t => {
+  const env = await fixture(t), radio = await env.open();
+  const sleepy = settings => assert(settings.tempo >= 55 && settings.tempo <= 82 && settings.mood === 'sleepy');
+  sleepy((await radio.settings({ ...JAZZ_DEFAULT_SETTINGS, mood: 'sleepy' })).settings);
+  await radio.start(); env.advance(1);
+  sleepy(radio.status().settings);
+  assert.equal(radio.status().info.tempo, radio.status().settings.tempo);
+  assert.equal((await radio.settings({ ...radio.status().settings, tempo: 135 })).settings.tempo, 135);
+  sleepy((await radio.shuffle()).settings);
+  await radio.neverStop(true);
+  env.at(radio.status().nextShuffleAt);
+  radio.advance(1);
+  sleepy(radio.status().settings);
+  await radio.close();
+  const reopened = await env.open();
+  await until(() => reopened.status().running);
+  sleepy(reopened.status().settings);
 });
 
 test('all shipped genre choices use bounded server settings and straight genres retain a straight pulse', async t => {

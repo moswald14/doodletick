@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
 import { DJ_GENRES } from '../public/jazz-genres.mjs';
-import { JAZZ_DEFAULT_SETTINGS } from '../public/jazz-radio-contract.mjs';
+import { JAZZ_DEFAULT_SETTINGS, JAZZ_MOODS } from '../public/jazz-radio-contract.mjs';
 
 const html = await readFile(new URL('../public/jazz.html', import.meta.url), 'utf8');
 const source = (await readFile(new URL('../public/jazz-radio-ui.mjs', import.meta.url), 'utf8'))
@@ -74,7 +74,7 @@ async function fixture(t, pages = new Map([[0, { count: 0, receipts: [], offset:
   const context = vm.createContext({
     document, window: { addEventListener: (name, fn) => windowEvents.set(name, fn) },
     localStorage: { getItem: () => prefs ? JSON.stringify(prefs) : null, setItem() {} }, Audio: class extends Element { constructor() { super('audio'); } },
-    fetch, DJ_GENRES, JAZZ_DEFAULT_SETTINGS, checkSignature: async () => true,
+    fetch, DJ_GENRES, JAZZ_DEFAULT_SETTINGS, JAZZ_MOODS, checkSignature: async () => true,
     createJazzNamingUI(options) { namingOptions = options; return { receive: data => received.push(copy(data)), playbackChanged() {}, dispose() { disposed = true; } }; },
     createJazzBandUI(options) { bandOptions = options; return { paint() {}, dispose() { bandDisposed = true; } }; },
     setTimeout(fn, delay) { const id = ++nextTimer; timers.set(id, { fn, delay }); return id; }, clearTimeout: id => timers.delete(id),

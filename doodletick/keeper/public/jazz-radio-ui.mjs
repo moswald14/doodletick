@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import { DJ_GENRES } from './jazz-genres.mjs';
-import { JAZZ_DEFAULT_SETTINGS } from './jazz-radio-contract.mjs';
+import { JAZZ_DEFAULT_SETTINGS, JAZZ_MOODS } from './jazz-radio-contract.mjs';
 import { checkSignature } from './core.mjs';
 import { createJazzNamingUI } from './jazz-name-ui.mjs';
 import { createJazzBandUI } from './jazz-band-ui.mjs';
@@ -25,7 +25,7 @@ export async function initializeJazzRadioUI() {
   document.querySelector('.jazz-tool #cast-jazz').textContent = 'Start broadcast';
   document.querySelector('#cast-jazz').closest('.jazz-tool').querySelector('p').textContent = 'Free VDO.Ninja audio casting, broadcast by Home Assistant. No microphone or camera.';
   document.querySelector('#cast-link-row > p').textContent = 'Anyone with this link can listen. Home Assistant keeps the music playing when this browser closes. Local Pause, Volume and Mute affect only your listening.';
-  document.querySelector('footer > p').textContent = 'MADE FOR THE DOODLEVERSE. Home Assistant radio · Keeper 0.17b';
+  document.querySelector('footer > p').textContent = 'MADE FOR THE DOODLEVERSE. Home Assistant radio';
   document.querySelector('footer details').replaceChildren();
   const footerSummary = document.createElement('summary'), footerText = document.createElement('p');
   footerSummary.textContent = 'Keeping the room open'; footerText.textContent = 'Start the broadcast once. Home Assistant renders original music and keeps the station running, including after a Keeper restart. Never stop locks Stop and shuffles the players hourly; turn it off to stop intentionally. Your local output volume, mute and Pause listening leave the stream alone. Power, network or service outages can interrupt it. Keyboard: Space for local listening, M to mute here, N for a fresh set.';
@@ -53,6 +53,8 @@ export async function initializeJazzRadioUI() {
   }
   function paintSettings() {
     for (const id of ['tempo', 'swing', 'room', 'piano', 'bass', 'drums']) { if (document.activeElement !== $(id)) $(id).value = settings[id]; }
+    $('jazz-mood').value = settings.mood ?? 'balanced';
+    $('jazz-mood-description').textContent = (JAZZ_MOODS[settings.mood] ?? JAZZ_MOODS.balanced).description;
     $('tempo-value').textContent = settings.tempo + ' BPM';
     for (const id of ['swing','room']) $(id + '-value').textContent = settings[id] + '%';
     for (const button of document.querySelectorAll('[data-style]')) {
@@ -77,7 +79,10 @@ export async function initializeJazzRadioUI() {
     $('never-stop').setAttribute('aria-pressed', String(s.neverStop)); $('never-stop').textContent = s.neverStop ? 'Never stop: ON · unlock' : 'Never stop'; $('never-stop').disabled = busy;
     $('never-stop-status').textContent = s.neverStop ? `Stop is locked. Next player shuffle: ${new Date(s.nextShuffleAt).toLocaleTimeString([], {hour:'numeric',minute:'2-digit'})}. Turn this off to stop intentionally.` : 'Keep broadcasting, guard Stop, and shuffle the players every hour. You can always unlock it.';
     $('voice-updates').checked = s.voice; $('voice-updates').disabled = busy;
-    $('voice-status').textContent = s.voiceStatus.error || (s.voice ? 'Voice is on the broadcast. Good news, world weather and clock color arrive about every 15 minutes; changes get a short announcement.' : 'Voice is off. Switch it on for settings updates, good news, world weather and Doodle clock color.');
+    const announcer = s.voiceStatus.model ?? 'Piper Joe';
+    $('voice-status').textContent = s.voiceStatus.error || (s.voice
+      ? s.voiceStatus.fallback || 'Chad · ' + announcer + '. Good news, world weather and band updates play on the broadcast.'
+      : 'Chad is off. Turn on voice updates to hear him on the broadcast.');
     $('clock-color').textContent = s.color.color; $('clock-swatch').style.backgroundColor = s.color.color;
     $('dig-this').disabled = busy || !s.canDig;
     $('dig-status').textContent = s.jobs.at(-1)?.message || (s.canDig ? 'Save four chords before this moment and four starting here.' : 'Let four chords play, then save a moment you love.');
@@ -154,6 +159,15 @@ export async function initializeJazzRadioUI() {
     if (closed || version !== settingsVersion) return false;
     dirty = false; settings = { ...station.settings }; paint(); return true;
   }
+  on('jazz-mood', 'change', async e => {
+    if (!Object.hasOwn(JAZZ_MOODS, e.target.value)) return;
+    const version = beginSettingsEdit();
+    settings = { ...settings, mood: e.target.value };
+    undo = null; $('undo-shuffle').hidden = true; $('shuffle-info').textContent = '';
+    paintSettings();
+    try { await action('settings', { ...settings }); }
+    finally { finishSettingsEdit(version); }
+  });
   on('shuffle-settings','click', async () => {
     undo = { ...settings }; const version = beginSettingsEdit();
     await action('shuffle');

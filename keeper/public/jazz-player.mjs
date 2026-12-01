@@ -2,18 +2,20 @@
 import { DJ_NOTES, DJ_STYLES, DJRandom, djClamp, djMakeBank } from './jazz-core.mjs';
 import { createJazzNamingUI } from './jazz-name-ui.mjs';
 import { djShuffleSettings } from './jazz-settings.mjs';
+import { JAZZ_MOODS } from './jazz-radio-contract.mjs';
 import { createJazzCastUI } from './jazz-cast.mjs';
 import { initializeJazzRadioUI } from './jazz-radio-ui.mjs';
 'use strict';
 if (!await initializeJazzRadioUI()) (() => {
   const $ = id => document.getElementById(id), storageKey = 'doodle-jazz-v1';
-  const defaults = { style: 'swing', tempo: 112, swing: 64, volume: 45, room: 35, piano: 82, bass: 90, drums: 68,
+  const defaults = { style: 'swing', mood: 'balanced', tempo: 112, swing: 64, volume: 45, room: 35, piano: 82, bass: 90, drums: 68,
     muted: false, night: false, trackMutes: { piano: false, bass: false, drums: false } };
   const prefs = { ...defaults, trackMutes: { ...defaults.trackMutes } };
   try {
     const stored = JSON.parse(localStorage.getItem(storageKey));
     if (stored && typeof stored === 'object') {
       if (Object.hasOwn(DJ_STYLES, stored.style)) prefs.style = stored.style;
+      if (Object.hasOwn(JAZZ_MOODS, stored.mood)) prefs.mood = stored.mood;
       for (const [id, lo, hi] of [['tempo',55,180],['swing',50,72],['volume',0,100],['room',0,100],['piano',0,100],['bass',0,100],['drums',0,100]]) {
         if (Number.isFinite(stored[id])) prefs[id] = djClamp(stored[id], lo, hi);
       }
@@ -63,6 +65,8 @@ if (!await initializeJazzRadioUI()) (() => {
   }
   function paintPrefs() {
     for (const id of ['volume', 'tempo', 'swing', 'room', 'piano', 'bass', 'drums']) $(id).value = prefs[id];
+    $('jazz-mood').value = prefs.mood;
+    $('jazz-mood-description').textContent = JAZZ_MOODS[prefs.mood].description;
     for (const id of ['volume', 'swing', 'room']) $(id + '-value').textContent = prefs[id] + '%';
     $('tempo-value').textContent = prefs.tempo;
     $('tempo').setAttribute('aria-valuetext', prefs.tempo + ' beats per minute');
@@ -239,6 +243,19 @@ if (!await initializeJazzRadioUI()) (() => {
     previousSettings = musicalSettings();
     const shuffled = djShuffleSettings(prefs, freshSeed()); applySettings(shuffled, shuffled.label);
     $('undo-shuffle').hidden = false;
+  });
+  $('jazz-mood').addEventListener('change', e => {
+    const mood = e.target.value;
+    if (!Object.hasOwn(JAZZ_MOODS, mood)) return;
+    prefs.mood = mood;
+    previousSettings = null; $('undo-shuffle').hidden = true;
+    if (mood !== 'balanced') {
+      const mix = djShuffleSettings(prefs, freshSeed(), { keepStyle: true });
+      applySettings(mix, mix.label);
+    } else {
+      $('shuffle-info').textContent = '';
+      paintPrefs(); save();
+    }
   });
   $('undo-shuffle').addEventListener('click', () => {
     if (!previousSettings) return;

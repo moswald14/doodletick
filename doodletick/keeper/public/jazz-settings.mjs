@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import { DJ_STYLES } from './jazz-core.mjs';
-import { validateJazzArrangement } from './jazz-radio-contract.mjs';
+import { JAZZ_MOODS, validateJazzArrangement } from './jazz-radio-contract.mjs';
 
 const styles = Object.freeze(Object.keys(DJ_STYLES));
 const settingsKeys = Object.freeze(['style', 'tempo', 'swing', 'room', 'piano', 'bass', 'drums']);
@@ -9,6 +9,7 @@ const families = Object.freeze([
   Object.freeze({ name: 'Warm', ending: 'trio', tempo: 0, spread: 6, swing: 0, room: 35, piano: 84, bass: 86, drums: 60 }),
   Object.freeze({ name: 'Bright', ending: 'conversation', tempo: 17, spread: 7, swing: -4, room: 22, piano: 90, bass: 86, drums: 71 })
 ]);
+const moodFamilies = Object.freeze({ sleepy: families[0], focus: families[1], uppy: families[2] });
 const bounded = (value, low, high) => Math.min(high, Math.max(low, Math.round(value)));
 
 function seededRandom(seed) {
@@ -29,26 +30,31 @@ function seededRandom(seed) {
  * The seven shuffled controls, preserved arrangement choices and a short label are returned. Applying this
  * bundle must leave master volume, mutes and unrelated user state with the caller.
  */
-export function djShuffleSettings(current, seed) {
+export function djShuffleSettings(current, seed, { keepStyle = false } = {}) {
   if (!Number.isInteger(seed) || seed < 0 || seed > 0xffffffff) {
     throw new RangeError('Jazz shuffle seed must be an unsigned 32-bit integer.');
   }
   const previous = current && typeof current === 'object' && !Array.isArray(current) ? current : {};
+  const mood = Object.hasOwn(JAZZ_MOODS, previous.mood) ? previous.mood : 'balanced';
+  const range = JAZZ_MOODS[mood];
   const random = seededRandom(seed >>> 0);
   const hasCurrentStyle = styles.includes(previous.style);
   const continueStyle = random() < 0.78;
   const choices = hasCurrentStyle ? styles.filter(style => style !== previous.style) : styles;
-  const style = hasCurrentStyle && continueStyle ? previous.style : choices[Math.floor(random() * choices.length)];
+  const style = hasCurrentStyle && (keepStyle || continueStyle) ? previous.style : choices[Math.floor(random() * choices.length)];
   const preset = DJ_STYLES[style];
-  const family = families[Math.floor(random() * families.length)];
+  const family = moodFamilies[mood] ?? families[Math.floor(random() * families.length)];
   const gesture = random() * 2 - 1;
   const detail = () => random() * 2 - 1;
 
   // The families keep blues unhurried and bossa lighter and quicker. A livelier
   // gesture within a family nudges tempo/drums up while reducing room and swing.
-  const lowTempo = Math.max(55, preset.tempo - (style === 'bossa' ? 28 : 26));
-  const highTempo = Math.min(180, preset.tempo + (style === 'blues' ? 26 : 28));
-  const tempo = bounded(preset.tempo + family.tempo + gesture * family.spread, lowTempo, highTempo);
+  const lowTempo = range.low ?? Math.max(55, preset.tempo - (style === 'bossa' ? 28 : 26));
+  const highTempo = range.high ?? Math.min(180, preset.tempo + (style === 'blues' ? 26 : 28));
+  const center = range.low
+    ? (previous.tempo >= lowTempo && previous.tempo <= highTempo ? previous.tempo : (lowTempo + highTempo) / 2)
+    : preset.tempo + family.tempo;
+  const tempo = bounded(center + gesture * (range.spread ?? family.spread), lowTempo, highTempo);
   const room = bounded(family.room - gesture * 5 + detail() * 3, 14, 64);
   const piano = bounded(family.piano + detail() * 5, 70, 96);
   const bass = bounded(family.bass + detail() * 5, 76, 96);
@@ -56,6 +62,7 @@ export function djShuffleSettings(current, seed) {
     Math.min(76, Math.floor((piano + bass) * 0.44)));
   const settings = {
     style,
+    mood,
     tempo,
     swing: preset.straight ? 50 : bounded(preset.swing * 100 + family.swing - gesture * 1.5, 54, 70),
     room,
@@ -63,8 +70,10 @@ export function djShuffleSettings(current, seed) {
     bass,
     drums,
     ...validateJazzArrangement(previous),
-    label: `${family.name} ${style} ${family.ending}`
+    label: `${mood === 'balanced' ? family.name : range.label} ${style} ${family.ending}`
   };
+
+  if (range.low) for (const part of ['piano', 'bass', 'drums']) if (previous[part] === 0) settings[part] = 0;
 
   // Even a repeated seed should make a new audible choice when the listener
   // feeds the previous result back in. A one-BPM step preserves the same family.

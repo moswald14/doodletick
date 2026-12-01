@@ -19,3 +19,14 @@
 .radio-mode .naming{margin-top:28px}.radio-mode button:disabled{cursor:default}.radio-mode .live{font-size:8px;letter-spacing:.7px}
 @media(max-width:760px){.styles{grid-template-columns:repeat(2,minmax(0,1fr))}.radio-mode .transport{align-items:flex-start;flex-direction:column}.radio-mode .now-row{align-items:flex-start;flex-direction:column;gap:12px}.radio-mode .volume{align-self:stretch}.radio-mode .volume input{flex:1}.radio-mode .transport-left{gap:8px}.radio-mode .quiet-button{padding:11px}}
 @media(max-width:400px){.chord-library{padding:17px}.radio-mode .play{min-width:160px;padding:13px 16px}.radio-mode .transport-left{gap:7px}}
+
+#jazz-mood {
+  min-height: 34px;
+  padding: 5px 9px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--white);
+  color: var(--ink);
+  font: inherit;
+}
+#jazz-mood:focus-visible { outline: 3px solid #b16b2e; outline-offset: 3px; }

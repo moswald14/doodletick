@@ -1,0 +1,34 @@
+{
+  "format": "doodle-jazz-piper-assets-v1",
+  "engineVersion": "1.13.6",
+  "model": {
+    "file": "vits-piper-en_US-joe-medium-int8.tar.bz2",
+    "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-en_US-joe-medium-int8.tar.bz2",
+    "sha256": "644527f29eca0ada5595d7b6e4daf6388f5ac0c4870b4d42996a6687fcefeb37"
+  },
+  "sources": [
+    { "file":"sherpa-onnx-1cb484af5e69d3c7803c1eb0b3b5ab8041e0e911.tar.gz", "url":"https://github.com/k2-fsa/sherpa-onnx/archive/1cb484af5e69d3c7803c1eb0b3b5ab8041e0e911.tar.gz", "sha256":"aef29b9ef1695933f7f577f18aa13e34ce8e937602dcedf1bb7f717b8ede917b" },
+    { "file":"espeak-ng-ed530aa113046142eb5115cf2fc9157854d0ffe1.zip", "url":"https://github.com/csukuangfj/espeak-ng/archive/ed530aa113046142eb5115cf2fc9157854d0ffe1.zip", "sha256":"e4e262cbe34f7fe21f91f1ba3397f2728e1f30eafbae7853f2b753a9ed13f0dd" },
+    { "file":"piper-phonemize-f3ff95afc03640bc1399e113e83361192a2fafb4.zip", "url":"https://github.com/csukuangfj/piper-phonemize/archive/f3ff95afc03640bc1399e113e83361192a2fafb4.zip", "sha256":"d9cca4e2bdc7d6dd8dffb96a4668283dbd3f77a9c194a3e530c1e8eba9406a5d" }
+  ],
+  "engines": {
+    "amd64": {
+      "file": "sherpa-onnx-v1.13.6-linux-x64-shared.tar.bz2",
+      "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.13.6/sherpa-onnx-v1.13.6-linux-x64-shared.tar.bz2",
+      "sha256": "58cc7d360fdedf9702954e8b585eb400bbee8668484bf25e4461d5d22ba439d8",
+      "platform": "linux", "architecture": "x64"
+    },
+    "aarch64": {
+      "file": "sherpa-onnx-v1.13.6-linux-aarch64-shared-cpu.tar.bz2",
+      "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.13.6/sherpa-onnx-v1.13.6-linux-aarch64-shared-cpu.tar.bz2",
+      "sha256": "3a11e89b5a12cd1f8809e385087df7194e8463ab240cf530e5d7cc6d7b27fae7",
+      "platform": "linux", "architecture": "arm64"
+    },
+    "win-x64": {
+      "file": "sherpa-onnx-v1.13.6-win-x64-shared-MT-MinSizeRel.tar.bz2",
+      "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.13.6/sherpa-onnx-v1.13.6-win-x64-shared-MT-MinSizeRel.tar.bz2",
+      "sha256": "57a481556035de027fde407088a72f1cbadf363361f345c11e405dab637658c8",
+      "platform": "win32", "architecture": "x64"
+    }
+  }
+}
