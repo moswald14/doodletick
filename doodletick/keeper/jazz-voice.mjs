@@ -15,6 +15,13 @@ const MAX_WAV_BYTES = 4 * 1024 * 1024, MAX_QUEUE = 2;
 const SPEECH_ARGS = Object.freeze(['--stdin', '--stdout', '-v', 'en-us', '-s', '165', '-p', '42', '-a', '100']);
 const PCM_ARGS = Object.freeze(['-hide_banner', '-loglevel', 'error', '-nostdin', '-threads', '1', '-protocol_whitelist', 'pipe', '-f', 'wav', '-i', 'pipe:0', '-vn', '-sn', '-dn', '-acodec', 'pcm_s16le', '-ar', '48000', '-ac', '2', '-f', 's16le', 'pipe:1']);
 const failure = (code, message) => Object.assign(Error(message), { code });
+const PIPER_SHORT_TIMEOUT_MS = 30_000, PIPER_MAX_TIMEOUT_MS = 90_000;
+const PIPER_FALLBACK_MESSAGES = Object.freeze({
+  PIPER_UNAVAILABLE: 'Piper Joe could not load its local voice files.',
+  PIPER_TIMEOUT: 'Piper Joe took too long to prepare this announcement.',
+  PIPER_LIMIT: 'Piper Joe exceeded the announcement length limit.',
+  PIPER_FAILED: 'Piper Joe could not generate this announcement.'
+});
 const PIPER_MODEL_SHA = '644527f29eca0ada5595d7b6e4daf6388f5ac0c4870b4d42996a6687fcefeb37';
 const PIPER_ENGINES = Object.freeze({
   'linux:x64': '58cc7d360fdedf9702954e8b585eb400bbee8668484bf25e4461d5d22ba439d8',
@@ -91,7 +98,7 @@ export function createPiperSpeech({
     });
     return checked;
   }
-  return async (text, { signal = new AbortController().signal, timeoutMs = 30000 } = {}) =>{
+  return async (text, { signal = new AbortController().signal, timeoutMs = PIPER_SHORT_TIMEOUT_MS } = {}) => {
     if (typeof text !== 'string' || text.length > JAZZ_VOICE_MAX_TEXT) throw failure('VOICE_INVALID_AUDIO', 'Invalid voice text.');
     if (signal?.aborted) throw failure('ABORT_ERR', 'Voice cancelled.');
     await verify();
@@ -237,10 +244,10 @@ function runBoundedProcess(command, args, { input, maxOutputBytes, timeoutMs, si
  * No shell, URLs, API keys or browser speech engine are used.
  */
 export class JazzVoice {
-  constructor({ executor, spawnImpl = spawn, timeoutMs = 12000, platform = process.platform, now = Date.now, piperSpeech, piperTimeoutMs = 30000 } = {}) {
+  constructor({ executor, spawnImpl = spawn, timeoutMs = 12000, platform = process.platform, now = Date.now, piperSpeech, piperTimeoutMs } = {}) {
     if ((executor !== undefined && typeof executor !== 'function') || typeof spawnImpl !== 'function' || typeof now !== 'function' || typeof platform !== 'string'
       || (piperSpeech !== undefined && piperSpeech !== false && typeof piperSpeech !== 'function')
-      || !Number.isFinite(piperTimeoutMs) || piperTimeoutMs < 1 || piperTimeoutMs > 30000
+      || (piperTimeoutMs !== undefined && (!Number.isFinite(piperTimeoutMs) || piperTimeoutMs < 1 || piperTimeoutMs > PIPER_MAX_TIMEOUT_MS))
       || !Number.isFinite(timeoutMs) || timeoutMs < 1 || timeoutMs > 30000) throw Error('Invalid voice options.');
     this.executor = executor || ((command, args, options) => runVoiceTool(command, args, { ...options, spawnImpl }, platform));
     this.timeoutMs = timeoutMs; this.queue = []; this.current = null; this.closed = false; this.available = null; this.error = '';
@@ -286,18 +293,20 @@ export class JazzVoice {
       this.fallbackCode = null;
       if (this.piperSpeech) {
         this.model = 'Piper Joe';
-        const piperController = new AbortController(), cancelPiper = () =>piperController.abort();
-        controller.signal.addEventListener('abort', cancelPiper, {
-          once: true
-        });
+        const piperController = new AbortController(), cancelPiper = () => piperController.abort();
+        controller.signal.addEventListener('abort', cancelPiper, { once: true });
         try {
-          const render = (_command, _args, options) =>{
-            const task = Promise.resolve().then(() =>this.piperSpeech(job.text, options));
+          const render = (_command, _args, options) => {
+            const task = Promise.resolve().then(() => this.piperSpeech(job.text, options));
             this.pendingPiper.add(task);
-            task.finally(() =>this.pendingPiper.delete(task)).catch(() =>{});
+            task.finally(() => this.pendingPiper.delete(task)).catch(() => {});
             return task;
           };
-          wav = await this.stage('piper-joe', [], Buffer.alloc(0), MAX_WAV_BYTES, piperController.signal, render, this.piperTimeoutMs);
+          // The Keeper can render on a single core while the band is playing.
+          // A world brief needs more time than the short voice check.
+          const timeout = this.piperTimeoutMs ?? Math.min(PIPER_MAX_TIMEOUT_MS,
+            PIPER_SHORT_TIMEOUT_MS + Math.max(0, job.text.length - 100) * 250);
+          wav = await this.stage('piper-joe', [], Buffer.alloc(0), MAX_WAV_BYTES, piperController.signal, render, timeout);
           validatePiperWav(wav);
         } catch (error) {
           if (this.closed || controller.signal.aborted) throw error;
@@ -305,7 +314,7 @@ export class JazzVoice {
             : error?.code === 'ETIMEDOUT' ? 'PIPER_TIMEOUT'
             : error?.code === 'VOICE_OUTPUT_LIMIT' ? 'PIPER_LIMIT'
             : 'PIPER_FAILED';
-          this.fallback = 'Piper Joe is unavailable for this announcement. Using the basic offline voice.';
+          this.fallback = PIPER_FALLBACK_MESSAGES[this.fallbackCode] + ' Using the basic offline voice.';
           wav = null;
         } finally {
           piperController.abort();

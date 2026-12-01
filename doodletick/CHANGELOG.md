@@ -1,3 +1,8 @@
+# 0.19.16b — Longer Piper Joe announcements
+
+- Allow longer world briefs extra time to finish on the Keeper while the music plays.
+- Explain why Chad switched to the basic offline voice when Piper Joe fails.
+
 # 0.19.15b — Piper Joe and Jazz moods
 
 - Home Assistant generates Chad’s voice locally with Piper Joe.

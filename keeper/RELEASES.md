@@ -1,3 +1,7 @@
+## 0.19.16b — Longer Piper Joe announcements
+
+The band keeps playing while Piper Joe prepares longer world briefs on the Keeper. The voice status explains when the basic offline voice is needed.
+
 ## 0.19.15b — Piper Joe and Jazz moods
 
 - Chad uses the bundled Piper Joe model on Home Assistant and signs off with “This is Chad with Doodle Jazz.” The band keeps playing while the announcement is prepared.

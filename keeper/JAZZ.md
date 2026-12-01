@@ -80,7 +80,7 @@ VDO.Ninja's fixed public signaling and TURN-discovery services are contacted whe
 
 Switch **Voice updates on the broadcast** on to hear Chad’s announcements and, about every fifteen minutes, a world brief with constructive headlines and modeled weather. Jazz prepares the whole speech clip while the music plays and lowers the band for the finished announcement. Chad signs off with “This is Chad with Doodle Jazz.”
 
-Home Assistant builds include the Piper Joe model. Chad’s speech is generated on the Keeper. If the neural voice fails, the status shows the local eSpeak NG fallback. Fresh world briefs need a connection to NASA, the United Nations and Open-Meteo. The Keeper labels cached or unavailable reports.
+Home Assistant builds include the Piper Joe model. Chad’s speech is generated on the Keeper. Longer world briefs get extra time to finish before the local eSpeak NG voice takes over. The status shows why that fallback was needed. Fresh world briefs need a connection to NASA, the United Nations and Open-Meteo. The Keeper labels cached or unavailable reports.
 
 The latest speech and source links are visible under **Latest world update & sources**. Source requests are bounded and cached. No arbitrary client text or URL can be submitted to the announcer.
 

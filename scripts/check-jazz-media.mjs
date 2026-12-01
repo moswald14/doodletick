@@ -75,15 +75,16 @@ if (!process.argv.includes('--skip-voice')) {
     assert.equal(status.attempts,expectedAttempts); assert.equal(status.currentStage,null); assert.equal(status.busy,false);
     assert(Number.isSafeInteger(status.lastAttemptAt) && status.lastAttemptAt > 0);
     assert(Number.isSafeInteger(status.lastSuccessAt) && status.lastSuccessAt >= status.lastAttemptAt);
-    return status;
+    return { ...status, seconds: speech.samples.length / (speech.sampleRate * speech.channels) };
   };
   const voice = new JazzVoice();
   try {
     assert.equal(voice.status().lastSuccessAt,null); assert.equal(voice.status().attempts,0);
     const first = await verifySpeech(voice, 'The tenor sax just joined the band. We are at ninety-six beats per minute. This is Chad with Doodle Jazz.', 1);
-    const second = await verifySpeech(voice, 'This is the Doodle Jazz voice check.', 2);
+    const second = await verifySpeech(voice, 'A science team released new public maps from its ocean surveys. Volunteers restored a neighborhood trail this week. Today in Tokyo it is eighteen degrees with light rain. The band is settling into an evening bossa. This is Chad with Doodle Jazz.', 2);
     assert.equal(first.model,'Piper Joe'); assert.equal(first.fallbackCode,null);
     assert.equal(second.model,'Piper Joe'); assert.equal(second.fallbackCode,null);
+    assert(second.seconds > 12, 'The complete world brief must render as one speech clip.');
     assert(second.lastSuccessAt >= first.lastSuccessAt);
   } finally { await voice.close(); }
   console.log('Piper Joe produced offline stereo PCM for two complete announcements.');

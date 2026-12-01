@@ -198,6 +198,27 @@ test('Piper Joe supplies the entire validated clip before conversion with a trut
   }finally{await voice.close();}
 });
 
+test('longer world updates get a larger bounded Piper budget while the voice test stays quick', async () => {
+  const budgets = [];
+  const voice = new JazzVoice({
+    piperSpeech: async (_text, { timeoutMs }) => {
+      budgets.push(timeoutMs);
+      return piperWav();
+    },
+    executor: async () => pcm()
+  });
+  try {
+    assert(await voice.synthesize('This is the Doodle Jazz voice check.'));
+    assert(await voice.synthesize('The band keeps playing while Chad prepares the next update. '.repeat(4)));
+    assert(await voice.synthesize('The band stays on the air. '.repeat(28)));
+    assert.equal(budgets[0], 30000);
+    assert(budgets[1] > budgets[0] && budgets[1] < 90000);
+    assert.equal(budgets[2], 90000);
+  } finally {
+    await voice.close();
+  }
+});
+
 test('missing, failed, timed out or too-long Piper synthesis retries once through basic offline speech without leaking diagnostics',async()=>{
   for(const [backend,code]of [
     [async()=>{throw Object.assign(Error('private model path'),{code:'PIPER_UNAVAILABLE'});},'PIPER_UNAVAILABLE'],
