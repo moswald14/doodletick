@@ -1,4 +1,4 @@
-# Doodle Tick · 0.19.16b
+# Doodle Tick · 0.19.17b
 
 **Windows Miner 0.19.12b** starts your configured local Keeper when you open the miner or start a mining run. Get setup from the [Windows release](https://github.com/moswald14/doodletick/releases/tag/windows-0.19.12b) or see the [Windows miner guide](doodleverse-core/windows/DESKTOP-MINER.md).
 
@@ -89,9 +89,9 @@ This combined update includes the Jazz room and its new connected chord voicings
 
 ## Doodle Jazz room
 
-**0.8b adds Jazz room** to the Keeper sidebar. Open it and press **Play jazz** for an original, locally synthesized piano, bass and drum trio. Choose **Velvet swing**, **Blue hour** or **Bossa garden**, adjust the sound, or ask for a **New set**. No vault, wallet connection or streaming account is required.
+Open **Jazz room** in the Keeper sidebar and press **Play jazz** for an original band with recorded piano, upright bass, drums and tenor sax. Choose a genre for each player, save a station, or give a progression a thumbs up to hear more like it.
 
-The player opens in the same tab. Jazz can continue in the background while that page stays open and your device remains awake. **Back to Keeper** leaves the jazz page and stops its audio. Sound comes from the listening browser's speakers or headphones, and playback never starts automatically. Read the [jazz guide](keeper/JAZZ.md) for controls and interruption limits.
+Home Assistant can keep the band playing on the Pi while you mute or close the listening browser. **Stop** ends playback when **Listen forever** is off. See the [Jazz guide](keeper/JAZZ.md) for playback controls and recordings.
 
 See the [validation record](keeper/VALIDATION.md) for the source checks and their limits. Published downloads are listed in [Releases](https://github.com/moswald14/doodletick/releases).
 

@@ -8,6 +8,8 @@ export const JAZZ_NEWS_MAX_AGE_MS = 72 * 60 * 60 * 1000;
 const WEATHER_MAX_AGE_MS = 90 * 60 * 1000;
 const FUTURE_TOLERANCE_MS = 30 * 60 * 1000;
 const MAX_FEED_BYTES = 1024 * 1024, MAX_WEATHER_BYTES = 64 * 1024;
+export const JAZZ_SHARED_BULLETIN_URL = 'https://raw.githubusercontent.com/moswald14/doodle-jazz/jazz-news/bulletin.json';
+const SHARED_BULLETIN_MAX_AGE = 4 * 60 * 60 * 1000;
 
 // Publisher-owned RSS, not third-party summaries. Only a short attributed
 // headline is read; no article bodies, generated stories or invented fallbacks.
@@ -84,6 +86,24 @@ function parseWeather(raw, now) {
   });
 }
 
+function parseSharedBulletin(raw, now) {
+  const value = JSON.parse(raw);
+  const text = clean(value?.script), publishedAt = Date.parse(value?.publishedAt);
+  if (!text || text.length > 450 || !Number.isFinite(publishedAt)
+    || publishedAt > now + 300000 || now - publishedAt > SHARED_BULLETIN_MAX_AGE) throw Error('No recent Jazz bulletin.');
+  const links = [];
+  for (const source of (Array.isArray(value.sources) ? value.sources : []).slice(0, 4)) {
+    try {
+      const url = new URL(source.url), label = clean(source.title).slice(0, 120);
+      if (url.protocol === 'https:' && !url.username && !url.password && url.href.length <= 600 && label) {
+        links.push({ label, url: url.href });
+      }
+    } catch {}
+  }
+  if (!links.length) throw Error('The Jazz bulletin needs a source.');
+  return { text, publishedAt, links };
+}
+
 async function readLimited(response, maxBytes, signal) {
   if (signal.aborted) { void response?.body?.cancel?.().catch(() => {}); throw Error('Source request cancelled.'); }
   if (!response?.ok || Number(response.headers?.get('content-length')) > maxBytes) throw Error('Source unavailable or too large.');
@@ -103,10 +123,11 @@ async function readLimited(response, maxBytes, signal) {
   } finally { signal.removeEventListener('abort', onAbort); reader.releaseLock(); }
 }
 
-export function createJazzWorld({ fetchImpl = (...args) => fetch(...args), now = () => Date.now(), timeoutMs = 8000 } = {}) {
+export function createJazzWorld({ fetchImpl = (...args) => fetch(...args), now = () => Date.now(), timeoutMs = 8000, sharedBulletin = false } = {}) {
   if (typeof fetchImpl !== 'function' || typeof now !== 'function' || !Number.isFinite(timeoutMs) || timeoutMs < 1 || timeoutMs > 30000) throw Error('Invalid world brief options.');
   const feeds = JAZZ_NEWS_SOURCES.map(source => ({ source, items: [], fetchedAt: null, nextAttempt: 0, error: '', pending: null }));
   const weather = { cities: [], fetchedAt: null, nextAttempt: 0, error: '', pending: null };
+  const bulletin = { value: null, fetchedAt: null, nextAttempt: 0, error: '', pending: null };
   const controllers = new Set(); let closed = false, ordinal = 0;
   async function request(url, maxBytes) {
     const controller = new AbortController(); controllers.add(controller); let timer;
@@ -131,10 +152,11 @@ export function createJazzWorld({ fetchImpl = (...args) => fetch(...args), now =
   }
   async function brief() {
     const turn = ordinal++;
-    await Promise.all([
-      ...feeds.map(entry => refresh(entry, JAZZ_NEWS_REFRESH_MS, entry.source.url, MAX_FEED_BYTES, (raw, stamp) => parseJazzNews(raw, entry.source, stamp), 'items')),
-      refresh(weather, JAZZ_WEATHER_REFRESH_MS, JAZZ_WORLD_WEATHER_URL, MAX_WEATHER_BYTES, parseWeather, 'cities')
-    ]);
+    const weatherRequest = refresh(weather, JAZZ_WEATHER_REFRESH_MS, JAZZ_WORLD_WEATHER_URL, MAX_WEATHER_BYTES, parseWeather, 'cities');
+    if (sharedBulletin) await refresh(bulletin, 5 * 60000, JAZZ_SHARED_BULLETIN_URL, 32768, parseSharedBulletin, 'value');
+    const shared = bulletin.value && now() - bulletin.value.publishedAt <= SHARED_BULLETIN_MAX_AGE ? bulletin.value : null;
+    await Promise.all([weatherRequest, ...(shared ? [] :
+      feeds.map(entry => refresh(entry, JAZZ_NEWS_REFRESH_MS, entry.source.url, MAX_FEED_BYTES, (raw, stamp) => parseJazzNews(raw, entry.source, stamp), 'items')))]);
     const stamp = now(), colorTick = tickAt(stamp), color = { hex: colorTick.color, index: colorTick.index };
     let news = { status: 'unavailable', headline: null, url: null, publishedAt: null, source: null, fetchedAt: null };
     for (let offset = 0; offset < feeds.length; offset++) {
@@ -146,12 +168,13 @@ export function createJazzWorld({ fetchImpl = (...args) => fetch(...args), now =
     const cities = usable ? Array.from({ length: 3 }, (_, index) => ({ ...weather.cities[(turn * 3 + index) % weather.cities.length] })) : [];
     const report = { status: cities.length ? (weather.error || stamp - weather.fetchedAt >= JAZZ_WEATHER_REFRESH_MS ? 'cached' : 'fresh') : 'unavailable', cities, source: 'Open-Meteo', fetchedAt: weather.fetchedAt };
     const date = value => new Intl.DateTimeFormat('en-US', { month: 'long', day: 'numeric', timeZone: 'UTC' }).format(value);
-    const newsText = news.headline ? `${news.status === 'cached' ? 'News refresh unavailable. Cached ' : ''}${news.source} headline, ${date(news.publishedAt)}: ${news.headline}.` : 'No recent good-news headline is available from our sources.';
+    if (shared) news = { status: bulletin.error ? 'cached' : 'fresh', source: 'Doodle Jazz', headline: shared.text,
+      url: shared.links[0].url, publishedAt: shared.publishedAt, fetchedAt: bulletin.fetchedAt };
+    const newsText = shared ? shared.text : news.headline ? `${news.status === 'cached' ? 'News refresh unavailable. Cached ' : ''}${news.source} headline, ${date(news.publishedAt)}: ${news.headline}.` : 'No recent good-news headline is available from our sources.';
     const weatherText = () => report.cities.length ? `${report.status === 'cached' ? `Weather refresh unavailable. Cached model, ${Math.max(0, Math.round((stamp - Math.min(...report.cities.map(city => city.modelAt))) / 60000))} minutes old` : 'Open-Meteo modeled weather'}: ${report.cities.map(city => `${city.name}, ${Math.round(city.temperature)} degrees Celsius, ${city.condition}`).join('; ')}.` : 'World weather is unavailable right now.';
     let text = `${newsText} ${weatherText()}`;
     if (text.length > 650 && report.cities.length > 2) { report.cities = report.cities.slice(0, 2); text = `${newsText} ${weatherText()}`; }
-    const sourceUrls = [];
-    if (news.url) sourceUrls.push({ label: news.source, url: news.url });
+    const sourceUrls = shared ? [...shared.links] : news.url ? [{ label: news.source, url: news.url }] : [];
     if (report.cities.length) sourceUrls.push({ label: 'Open-Meteo weather model', url: JAZZ_WORLD_WEATHER_URL }, { label: 'Open-Meteo · CC BY 4.0', url: JAZZ_WORLD_WEATHER_CREDIT_URL });
     return { text, generatedAt: stamp, fetchedAt: Math.max(news.fetchedAt || 0, report.fetchedAt || 0) || null, news, weather: report, color, sourceUrls };
   }

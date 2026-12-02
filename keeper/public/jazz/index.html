@@ -1,0 +1,265 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="description" content="An endless, original jazz trio for the Doodleverse. Original music played locally. Settle in, stay awhile.">
+<title>Doodle Jazz · The Doodleverse jazz room</title>
+<meta name="referrer" content="no-referrer">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%231a3d34'/%3E%3Cpath d='M16 41C2 15 52 6 49 30S8 55 19 25 59 31 40 47 20 20 40 19' fill='none' stroke='%23e4b75f' stroke-width='3'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="./jazz-theme.css">
+<link rel="stylesheet" href="./jazz.css?v=6">
+<link rel="stylesheet" href="./jazz-controls.css?v=15">
+<link rel="stylesheet" href="./jazz-stage.css?v=6">
+</head>
+<body>
+<header class="masthead">
+  <div class="brand"><svg viewBox="0 0 48 48" fill="none" aria-hidden="true"><path d="M10 30C-2 9 43 3 39 26S3 41 14 16 48 25 31 38 12 12 30 12 39 43 18 37" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg><h1 class="wordmark">doodle<span>jazz</span></h1></div>
+  <div class="edition">
+    <a href="#jazz-controls" class="controls-link">Controls</a>
+    <a class="controls-link" href="../">Keeper</a>
+    <a id="tip-creator" class="controls-link" href="https://paypal.me/moz144" target="_blank" rel="noopener noreferrer" aria-label="Tip the creator on PayPal">Tip</a>
+    <button type="button" class="dark-toggle" id="night" aria-pressed="false">
+      <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16.8 12.7A7.3 7.3 0 0 1 7.3 3.2 7.3 7.3 0 1 0 16.8 12.7Z"/></svg>
+      Dark mode
+    </button>
+  </div>
+</header>
+<main>
+  <section class="player" id="player" data-genre="swing" aria-label="Jazz player">
+    <div class="stage">
+      <div class="stage-top"><p class="stage-edition">Renaissance sessions</p><div class="live"><span class="small-dot" aria-hidden="true"></span><span id="live-label">TAKE A SEAT</span></div></div>
+      <div class="stage-set">
+        <h2 class="track-name" id="track-name">Doodle Jazz</h2>
+        <p class="track-info" id="track-info">Piano, upright bass &amp; drums</p>
+      </div>
+      <div class="transport">
+        <div class="transport-left">
+          <button type="button" class="play" id="play"><svg id="play-icon" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path d="M5 2.7L17 10 5 17.3Z"/></svg><span id="play-text">Play jazz</span></button>
+          <button type="button" class="quiet-button" id="dig-this" aria-label="I dig this!" disabled>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 10v10H3V10h4Zm0 8 3 2h7.3a2 2 0 0 0 2-1.6l1.5-7a2 2 0 0 0-2-2.4h-4.3l.6-3.4a2.4 2.4 0 0 0-2.2-2.8L7 10"/></svg>
+            <span>I dig this!</span>
+          </button>
+          <button type="button" class="quiet-button" id="stop" aria-label="Stop jazz"><svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><rect x="3.5" y="3.5" width="9" height="9" rx=".8"/></svg>Stop</button>
+          <button type="button" class="quiet-button" id="previous-station" disabled>Previous</button>
+          <button type="button" class="quiet-button" id="next-station">Next</button>
+        </div>
+      </div>
+    </div>
+    <div class="session"><div class="session-left"><span class="beat-dots" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span id="position">THE ROOM IS YOURS</span></div><div class="session-right"><time id="elapsed" aria-label="Playback time">00:00</time><meter id="signal" min="0" max="1" value="0" aria-label="Audio output level"></meter></div></div>
+  </section>
+  <p class="notice" id="status" role="status" aria-live="polite">Press Play jazz to start.</p>
+  <p id="desktop-download" class="notice" hidden><a href="https://github.com/moswald14/doodle-jazz/releases/latest">Get the Windows app update</a></p>
+  <section id="jazz-controls" aria-labelledby="jazz-controls-title">
+    <div class="jazz-control-heading">
+      <h2 id="jazz-controls-title">Controls</h2>
+      <div class="jazz-output" aria-label="Output volume">
+        <button type="button" id="mute" aria-label="Mute jazz" aria-pressed="false">Mute</button>
+        <label for="volume">Volume</label>
+        <input id="volume" type="range" min="0" max="110" value="45">
+        <output id="volume-value" for="volume">45%</output>
+      </div>
+      <section class="jazz-stations" aria-label="Stations">
+        <form id="station-save" class="jazz-station-row">
+          <input id="station-name" type="text" maxlength="48" autocomplete="off" aria-label="Station name" placeholder="Current mix title">
+          <button id="station-save-button" type="submit">Save station</button>
+        </form>
+        <div id="saved-stations" class="jazz-station-row" hidden>
+          <select id="station-choice" aria-label="Saved stations"></select>
+          <a id="station-open">Open station</a>
+        </div>
+      </section>
+      <div class="jazz-control-tools">
+        <button type="button" id="shuffle-settings">Shuffle the trio</button>
+        <button type="button" id="undo-shuffle" hidden>Undo</button>
+        <details class="jazz-share-options">
+          <summary>Share</summary>
+          <div class="jazz-share-choices">
+            <button type="button" id="copy-settings">Copy settings link</button>
+            <button type="button" id="copy-station">Copy station link</button>
+          </div>
+        </details>
+      </div>
+    </div>
+    <p id="stations-heading" class="station-loaded" hidden></p>
+    <p id="station-status" role="status"></p>
+    <p id="shuffle-info" role="status" aria-live="polite"></p>
+    <p id="settings-link-status" role="status"></p>
+    <input id="settings-link" type="url" aria-label="Share link" autocomplete="off" spellcheck="false" readonly hidden>
+    <div class="jazz-control-layout">
+    <div class="jazz-control-main">
+    <section class="jazz-genre-controls" aria-labelledby="style-label">
+      <div class="jazz-genre-heading"><h3 id="style-label">Genre</h3><span id="custom-genre" role="status" hidden>Custom</span></div>
+      <div class="styles" role="group" aria-label="Jazz genres">
+        <button type="button" class="style" data-style="swing" aria-pressed="true">Swing</button>
+        <button type="button" class="style" data-style="blues" aria-pressed="false">Blues</button>
+        <button type="button" class="style" data-style="bossa" aria-pressed="false">Bossa</button>
+        <button type="button" class="style" data-style="bebop" aria-pressed="false">Bebop</button>
+        <button type="button" class="style" data-style="cool" aria-pressed="false">Cool</button>
+        <button type="button" class="style" data-style="modal" aria-pressed="false">Modal</button>
+        <button type="button" class="style" data-style="latin" aria-pressed="false">Latin</button>
+        <button type="button" class="style" data-style="funk" aria-pressed="false">Jazz funk</button>
+        <button type="button" class="style" data-style="polka" aria-pressed="false">Polka</button>
+        <button type="button" class="style" data-style="waltz" aria-pressed="false">Jazz waltz</button>
+        <button type="button" class="style" data-style="secondline" aria-pressed="false">Second line</button>
+        <button type="button" class="style" data-style="manouche" aria-pressed="false">Jazz manouche</button>
+      </div>
+      <div id="jazz-part-genres" class="jazz-instrument-mix" role="group" aria-label="Instrument genres and levels">
+        <div class="jazz-instrument">
+          <div class="mix-head">
+            <label for="piano-genre">Piano</label>
+            <button type="button" data-mute="piano" aria-label="Mute piano" aria-pressed="false">Mute</button>
+          </div>
+          <select id="piano-genre" aria-label="Piano genre"></select>
+          <div class="instrument-level">
+            <input id="piano" type="range" min="0" max="100" value="82" aria-label="Piano level">
+            <output id="piano-value" for="piano">82%</output>
+          </div>
+          <label class="band-toggle"><input type="checkbox" id="piano-solos" checked aria-label="Piano solos"> Solo</label>
+        </div>
+        <div class="jazz-instrument">
+          <div class="mix-head">
+            <label for="bass-genre">Bass</label>
+            <button type="button" data-mute="bass" aria-label="Mute bass" aria-pressed="false">Mute</button>
+          </div>
+          <select id="bass-genre" aria-label="Bass genre"></select>
+          <div class="instrument-level">
+            <input id="bass" type="range" min="0" max="100" value="90" aria-label="Bass level">
+            <output id="bass-value" for="bass">90%</output>
+          </div>
+          <label class="band-toggle"><input type="checkbox" id="bass-solos" aria-label="Bass solos"> Solo</label>
+        </div>
+        <div class="jazz-instrument">
+          <div class="mix-head">
+            <label for="beat-pattern">Drums</label>
+            <button type="button" data-mute="drums" aria-label="Mute drums" aria-pressed="false">Mute</button>
+          </div>
+          <select id="beat-pattern" aria-label="Drum genre"></select>
+          <div class="instrument-level">
+            <input id="drums" type="range" min="0" max="100" value="68" aria-label="Drum level">
+            <output id="drums-value" for="drums">68%</output>
+          </div>
+          <label class="band-toggle" title="Let the drummer take a turn in the solo rotation"><input type="checkbox" id="drum-solos" checked> Drum solos</label>
+        </div>
+      </div>
+      <div class="jazz-guest-players" role="group" aria-label="Guest players">
+        <label class="band-toggle"><input type="checkbox" id="tenor-sax" checked> Tenor sax</label>
+        <label class="band-toggle"><input type="checkbox" id="scat-singer"> Scat singer</label>
+        <button type="button" id="sax-solo" disabled title="Give the sax the next available solo">Cue sax solo</button>
+      </div>
+    </section>
+    <div class="jazz-quick-controls">
+      <section class="jazz-control-card" aria-labelledby="jazz-tempo-label">
+        <h3 id="jazz-tempo-label">Tempo &amp; feel</h3>
+        <div class="jazz-slider-grid">
+          <div class="jazz-slider">
+            <div class="mix-head">
+              <label for="tempo">Tempo</label><output id="tempo-value" for="tempo">112 BPM</output>
+            </div>
+            <input id="tempo" type="range" min="55" max="180" value="112">
+          </div>
+          <div class="jazz-slider">
+            <div class="mix-head">
+              <label for="swing">Swing</label><output id="swing-value" for="swing">64%</output>
+            </div>
+            <input id="swing" type="range" min="50" max="72" value="64">
+          </div>
+        </div>
+      </section>
+      <section class="jazz-control-card jazz-room-control" aria-label="Room">
+        <div class="jazz-slider">
+          <div class="mix-head"><label for="room">Room reverb</label><output id="room-value" for="room">35%</output></div>
+          <input id="room" type="range" min="0" max="100" value="35">
+        </div>
+      </section>
+    </div>
+    </div>
+      <div id="jazz-arrangement"></div>
+    </div>
+    <div class="jazz-playback-bar">
+      <button type="button" id="never-stop" aria-pressed="false" title="Keep playing while this page is open">Listen forever</button>
+      <label class="shuffle-interval" title="Changes the feel at the next phrase and guides future mixes. Manual tempo and opened stations stay exact.">Mood
+        <select id="mood">
+          <option value="balanced">Balanced</option>
+          <option value="sleepy">Sleepy · 55–82 BPM</option>
+          <option value="focus">Focus · 84–112 BPM</option>
+          <option value="uppy">Uppy · 118–156 BPM</option>
+        </select>
+      </label>
+      <label class="shuffle-interval">Auto-shuffle
+        <select id="shuffle-interval">
+          <option value="0">Off</option>
+          <option value="5">Every 5 min</option>
+          <option value="15">Every 15 min</option>
+          <option value="30">Every 30 min</option>
+          <option value="60">Every hour</option>
+        </select>
+      </label>
+      <label class="shuffle-interval">Shuffle from
+        <select id="shuffle-mode" disabled>
+          <option value="random">Random mixes</option>
+          <option value="stations">Saved stations</option>
+          <option value="mixed">Stations &amp; random mixes</option>
+        </select>
+      </label>
+      <div class="shuffle-variation" role="group" aria-label="Random-mix options">
+        <label class="band-toggle"><input type="checkbox" id="shuffle-key"> Vary key</label>
+        <label class="band-toggle"><input type="checkbox" id="shuffle-meter"> Vary beats per bar</label>
+      </div>
+      <label class="voice-switch"><input type="checkbox" id="voice-updates" checked> Announcer</label>
+      <details class="announcer-settings">
+        <summary>Voice settings</summary>
+        <div class="announcer-settings-fields">
+          <fieldset class="announce-card">
+            <legend>Announcer</legend>
+            <label>Voice <select id="announce-voice"><option value="">Device default</option></select></label>
+            <label class="announce-level">Voice volume <output id="announce-volume-value" for="announce-volume">100%</output>
+              <input id="announce-volume" type="range" min="0" max="100" value="100">
+            </label>
+            <label>Personal sign-off <input id="announce-signoff" type="text" autocomplete="off" maxlength="100" placeholder="Optional closing line"></label>
+            <label class="voice-switch"><input type="checkbox" id="announce-one-liners" checked> Chad’s one-liners</label>
+            <button type="button" id="announce-preview">Preview voice</button>
+          </fieldset>
+          <fieldset class="announce-card android-hide">
+            <legend>News</legend>
+            <label class="voice-switch"><input type="checkbox" id="announce-news" checked aria-describedby="announce-news-timing"> Read on air</label>
+            <p id="announce-news-timing">New briefs every 2 hours.</p>
+            <p id="announce-news-status" role="status"></p>
+            <button type="button" id="announce-headlines" disabled>Read latest</button>
+            <div id="announce-news-sources" aria-label="News sources" hidden></div>
+          </fieldset>
+          <fieldset class="announce-card announce-spots android-hide">
+            <legend>Sponsors &amp; tips</legend>
+            <label class="voice-switch"><input type="checkbox" id="announce-spots" checked> Play sponsor &amp; tip breaks</label>
+            <button type="button" id="announce-preview-spot">Preview break</button>
+            <a id="announce-sponsor-link" target="_blank" rel="noopener noreferrer" hidden></a>
+          </fieldset>
+        </div>
+      </details>
+      <p id="never-stop-status" role="status"></p>
+      <p id="voice-status" role="status"></p>
+    </div>
+  </section>
+  <details id="earlier-recordings" class="earlier-recordings">
+    <summary>Earlier recordings</summary>
+    <p id="earlier-recording-status" role="status"></p>
+    <ul id="earlier-recording-list"></ul>
+  </details>
+</main>
+<footer>
+  <p>MADE FOR THE DOODLEVERSE.<br>Sound made here, on your device. <a href="https://github.com/moswald14/doodle-jazz">Source code</a> · <a href="./sounds/README.md">Sound credits</a></p>
+  <details class="android-hide"><summary>Keeping the room open ↗</summary>
+    <p>Press Play once, then switch windows or minimize the browser. Keep this page open and your computer awake. Closing it or putting the computer to sleep stops the music. If the browser interrupts playback, press Resume jazz.</p>
+    <p>The trio writes and plays new phrases as it goes, using recordings of grand piano, upright bass, and an acoustic jazz kit. Your sound settings stay in this browser.</p>
+    <p>Keyboard: Space to play or pause. M to mute. N for the next set. Use Chrome or Edge on a computer for background listening.</p>
+  </details>
+  <div class="android-only">
+    <button type="button" id="android-station-link">Open a station link</button>
+    <a href="https://moswald14.github.io/doodle-jazz/android-privacy.html">Android privacy</a>
+  </div>
+
+</footer>
+<script type="module" src="./keeper-host.mjs"></script>
+</body>
+</html>

@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createKeeperServer } from '../server.mjs';
+import { jazzPlayerFiles } from '../jazz-player-assets.mjs';
 import { createKeeperServer as createHaKeeper } from '../../doodletick/keeper/server.mjs';
 import { createIngressServer } from '../../doodletick/gateway.mjs';
 
@@ -40,7 +41,21 @@ async function checkAssets(base) {
     }
   }
   const html = await (await fetch(base + '/')).text();
-  assert.match(html, /href="\.\/jazz\.html"/);
+  assert.match(html, /href="\.\/jazz\/index\.html"/);
+  const player = await fetch(base + '/jazz/');
+  assert.equal(player.status, 200);
+  const playerHtml = await player.text();
+  assert.match(playerHtml, /src="\.\/keeper-host\.mjs"/);
+  assert.match(playerHtml, /data-style="polka"/);
+  assert.doesNotMatch(player.headers.get('content-security-policy'), /(?:script|worker)-src[^;]*blob:/);
+  for (const name of jazzPlayerFiles) {
+    const response = await fetch(base + '/jazz/' + name);
+    assert.equal(response.status, 200, name);
+    const bytes = Buffer.from(await response.arrayBuffer());
+    assert.ok(bytes.equals(await readFile(new URL('../public/jazz/' + name, import.meta.url))), name);
+    if (name.endsWith('.flac')) assert.equal(response.headers.get('content-type'), 'audio/flac');
+    if (name.endsWith('.jpg')) assert.equal(response.headers.get('content-type'), 'image/jpeg');
+  }
   const after = await (await fetch(base + '/api/status')).json();
   assert.equal(after.publicKey, before.publicKey); assert.equal(after.receipts, before.receipts);
   assert.equal((await fetch(base + '/witness-key.json')).status, 404);
@@ -63,7 +78,7 @@ test('authenticated ingress serves all jazz modules and still rejects direct cli
   await Promise.all([gateway, rejected].map(server => new Promise(resolve => server.listen(0, '127.0.0.1', resolve))));
   try {
     await checkAssets(`http://127.0.0.1:${gateway.address().port}`);
-    for (const name of names) assert.equal((await fetch(`http://127.0.0.1:${rejected.address().port}/${name}`, {
+    for (const name of [...names, 'jazz/index.html', 'jazz/sounds/drums.flac']) assert.equal((await fetch(`http://127.0.0.1:${rejected.address().port}/${name}`, {
       headers: { 'x-forwarded-for': '172.30.32.2' }
     })).status, 403);
     assert.equal((await fetch(`http://127.0.0.1:${gateway.address().port}/sw.mjs`)).status, 404);

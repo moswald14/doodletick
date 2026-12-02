@@ -1,3 +1,10 @@
+## 0.19.17b — Doodle Jazz for the Pi
+
+- The Jazz room shares the website player’s artwork and controls. Pick from twelve genres, set each player’s style, cue the tenor sax, or recall a named station.
+- The Pi generates the music with the same instrument recordings as the website and can keep playing with the browser closed. Set a mood, schedule a rotation of saved stations or new mixes, and adjust this device’s listening volume separately.
+- **I dig this!** saves what the band should play again. **Earlier recordings** holds the eight-chord recorder and replays saved passages.
+- Chad uses the bundled Piper Joe voice and pauses the band for announcements after the speech is ready.
+
 ## 0.19.16b — Longer Piper Joe announcements
 
 The band keeps playing while Piper Joe prepares longer world briefs on the Keeper. The voice status explains when the basic offline voice is needed.

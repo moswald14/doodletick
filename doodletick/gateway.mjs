@@ -53,6 +53,7 @@ export function createIngressServer({ keeperPort, control, miningAddress, ingres
         if (page === '/studio.html') pageSecurity = { ...security, 'Content-Security-Policy': security['Content-Security-Policy'].replace("connect-src 'self'", "connect-src 'self' https://api.exchange.coinbase.com https://api.coingecko.com") };
         if (page === '/telephone.html') pageSecurity = { ...security, 'Content-Security-Policy': security['Content-Security-Policy'].replace("connect-src 'self'", "connect-src 'self' https://api.gdeltproject.org") };
         if (page === '/jazz.html') pageSecurity = { ...security, 'Content-Security-Policy': security['Content-Security-Policy'].replace("connect-src 'self'", "connect-src 'self' wss://apibackup.vdo.ninja https://turnservers.vdo.ninja") };
+        if (page === '/jazz/' || page === '/jazz/index.html') pageSecurity = { ...security, 'Content-Security-Policy': security['Content-Security-Policy'] + "; media-src 'self' blob:" };
         if(response.statusCode===200 && /^\/mozcorp\/frame\/[a-z][a-z0-9-]{0,49}$/.test(req.url.split('?')[0])) {
           const policy=response.headers['content-security-policy']||'', match=policy.match(/^default-src 'none'; script-src 'nonce-([A-Za-z0-9+/=]{24,40})';/);
           if(!match || privateFramePolicy(match[1])!==policy) {response.resume();reply(502,{error:'The private station isolation policy is unavailable.'});return;}

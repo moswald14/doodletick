@@ -2,9 +2,11 @@
 import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { DJRenderer, DJ_STYLES, djMakeBank } from './public/jazz-core.mjs';
-import { djShuffleSettings } from './public/jazz-settings.mjs';
-import { JAZZ_DEFAULT_SETTINGS, JAZZ_HOUR, JAZZ_NOW_FORMAT, validJazzRequestId, validateRadioSettings } from './public/jazz-radio-contract.mjs';
+import { DJRenderer, DJ_STYLES, djMakeBank, djValidateFavoriteProgressions } from './public/jazz/jazz-core.mjs?v=17';
+import { djShuffleSettings, djTimeSeed, jazzCurrentMoodMix } from './public/jazz/jazz-settings.mjs?v=13';
+import { createChadLines } from './public/jazz/jazz-chad.mjs?v=1';
+import { JAZZ_DEFAULT_SETTINGS, JAZZ_ANNOUNCER_DEFAULTS, JAZZ_NOW_FORMAT, JAZZ_SHUFFLE_MODES,
+  validJazzRequestId, validateJazzArrangement, validateJazzAnnouncer, validateRadioSettings } from './public/jazz-radio-contract.mjs';
 import { tickAt } from './public/core.mjs';
 import { validateJazzContext, validateJazzResult } from './public/jazz-name-contract.mjs';
 import { createJazzLibrary, atomicJazzJson, readJazzJson } from './jazz-library.mjs';
@@ -14,24 +16,48 @@ import { createJazzWorld } from './jazz-world.mjs';
 import { JazzVoice } from './jazz-voice.mjs';
 import { createJazzLearning, jazzLearningPassage } from './jazz-learning.mjs';
 import { createJazzVoices } from './jazz-voices.mjs';
+import { createJazzRadioBank, mergeJazzRadioBank } from './jazz-radio-bank.mjs';
+import { chooseJazzRadioRotation, decodeJazzRadioStations } from './jazz-radio-rotation.mjs';
 
-const rate = 48000, frameSize = 480, freshSeed = () => randomBytes(4).readUInt32LE() || 1;
-const chadSignoff = 'This is Chad with Doodle Jazz.';
+const rate = 48000, frameSize = 480, speechFade = Math.round(rate * 0.02);
+const newsInterval = 2 * 60 * 60000, spotInterval = 15 * 60;
+const tipSpot = 'Enjoying the music? You can tip the creator of Doodle Jazz using the Tip link at the top of the page. Thanks for listening.';
+const emptyRotation = () => ({ codes: [], cursor: -1, nextIsStation: true, currentCode: '' });
 const error = (message, status = 400) => Object.assign(new Error(message), { status });
+function stationProgressions(input) {
+  try {
+    if (!Array.isArray(input) || input.length > 32) throw new Error();
+    return djValidateFavoriteProgressions(input.map(entry => ({ style: entry?.style, tonic: entry?.tonic, chords: entry?.chords,
+      ...(entry && Object.hasOwn(entry, 'weight') ? { weight: entry.weight } : {}) })));
+  } catch { throw error('Choose up to 32 valid musical progressions.'); }
+}
 function makeInvitation() {
   const streamID = 'DoodleJazz' + randomBytes(16).toString('hex'), password = randomBytes(16).toString('hex');
   const query = new URLSearchParams({ view: streamID, password, wss2: 'apibackup.vdo.ninja', novideo: '1', stereo: '1', proaudio: '1', audiobitrate: '128', label: 'Doodle Jazz' });
   return { streamID, password, url: 'https://vdo.ninja/alpha/?' + query };
 }
-function validateState(value) {
+async function validateState(value) {
   if (!value || value.format !== 'doodle-jazz-station-v1' || !Number.isInteger(value.seed) || value.seed < 1 || value.seed > 0xffffffff
     || !['running', 'neverStop', 'voice'].every(key => typeof value[key] === 'boolean')
     || !Number.isSafeInteger(value.revision) || value.revision < 1 || value.revision > Number.MAX_SAFE_INTEGER - 1000
     || !(value.nextShuffleAt === null || Number.isSafeInteger(value.nextShuffleAt))
+    || value.shuffleFromLock !== undefined && typeof value.shuffleFromLock !== 'boolean'
     || !/^DoodleJazz[a-f0-9]{32}$/.test(value.invitation?.streamID) || !/^[a-f0-9]{32}$/.test(value.invitation?.password)) throw new Error('Jazz station settings need recovery.');
   const invitation = makeInvitation();
   const url = new URL(invitation.url); url.searchParams.set('view', value.invitation.streamID); url.searchParams.set('password', value.invitation.password);
-  return { ...value, settings: validateRadioSettings(value.settings), invitation: { streamID: value.invitation.streamID, password: value.invitation.password, url: url.href } };
+  const settings = validateRadioSettings({ ...value.settings,
+    ...(!Object.hasOwn(value.settings, 'shuffleMinutes') && value.neverStop ? { shuffleMinutes: 60 } : {}) });
+  const rotation = value.rotation === undefined ? emptyRotation() : value.rotation;
+  const stations = await decodeJazzRadioStations(rotation.codes);
+  if (rotation.currentCode && !rotation.codes.includes(rotation.currentCode)) throw error('Invalid saved Jazz rotation.');
+  chooseJazzRadioRotation({ stations, source: settings.shuffleMode, cursor: rotation.cursor,
+    nextIsStation: rotation.nextIsStation, currentCode: rotation.currentCode, mood: settings.mood });
+  return { stations, state: { ...value, settings, announcer: validateJazzAnnouncer(value.announcer === undefined ? JAZZ_ANNOUNCER_DEFAULTS : value.announcer),
+    shuffleFromLock: value.shuffleFromLock ?? (value.neverStop && !Object.hasOwn(value.settings, 'shuffleMinutes')),
+    progressions: value.progressions == null ? null : stationProgressions(value.progressions),
+    nextShuffleAt: settings.shuffleMinutes ? value.nextShuffleAt : null,
+    rotation: { ...emptyRotation(), ...rotation },
+    invitation: { streamID: value.invitation.streamID, password: value.invitation.password, url: url.href } } };
 }
 
 // A bounded stereo room effect, independent of any browser or listening volume.
@@ -52,25 +78,41 @@ class JazzRoom {
 
 export async function createJazzRadio({ dataDir, signer, enabled = false, now = Date.now,
   transportFactory = createJazzNodeCast, monitorFactory = createJazzMonitor, encoder = encodeJazzClip,
-  world = createJazzWorld({ now }), voice = new JazzVoice(), automatic = true, bankFactory = djMakeBank,
+  world, voice = new JazzVoice(), automatic = true, bankFactory,
   getNamedFeedback = () => [], homeAssistant = false, dotBankFactory } = {}) {
+  world ??= createJazzWorld({ now, sharedBulletin: homeAssistant });
+  const freshSeed = () => djTimeSeed(now());
+  const openingSeed = freshSeed();
+  const opening = homeAssistant ? djShuffleSettings(JAZZ_DEFAULT_SETTINGS, openingSeed) : JAZZ_DEFAULT_SETTINGS;
   const privateDir = path.join(dataDir, 'jazz-radio'); await mkdir(privateDir, { recursive: true, mode: 0o700 });
   const statePath = path.join(privateDir, 'station.json'), library = await createJazzLibrary({ dataDir, signer });
   const learning = await createJazzLearning({ dataDir, now });
   const voiceBuild = new AbortController();
   const playerVoices = await createJazzVoices({dataDir,signal:voiceBuild.signal,...(dotBankFactory?{buildBank:dotBankFactory}:{})});
-  let saved = { format: 'doodle-jazz-station-v1', settings: { ...JAZZ_DEFAULT_SETTINGS }, seed: freshSeed(), running: false,
-    neverStop: false, voice: false, revision: 1, nextShuffleAt: null, invitation: makeInvitation() };
+  let saved = { format: 'doodle-jazz-station-v1', settings: validateRadioSettings({ ...JAZZ_DEFAULT_SETTINGS, ...opening }), seed: openingSeed, running: false,
+    announcer: { ...JAZZ_ANNOUNCER_DEFAULTS }, progressions: null,
+    neverStop: false, voice: true, shuffleFromLock: false, revision: 1, nextShuffleAt: null, invitation: makeInvitation(),
+    rotation: emptyRotation() };
+  let rotationStations = [];
   let storageError = null;
-  try { saved = validateState(await readJazzJson(statePath)); }
+  try {
+    const restored = await validateState(await readJazzJson(statePath));
+    saved = restored.state;
+    rotationStations = restored.stations;
+  }
   catch (e) { if (e.code !== 'ENOENT') storageError = 'Jazz station settings need recovery. Your saved files have been preserved.'; }
   const unreadableStation = storageError !== null;
-  let renderer, bank, monitor, room, timer, castTimer, announceTimer, transport = null, castReady = false;
+  let renderer, bank, originalBank, monitor, room, timer, castTimer, announceTimer, transport = null, castReady = false;
+  let samplesStatus = { ready: false, recordedParts: [], fallbackParts: ['piano', 'bass', 'drums', 'sax'] };
+  const chadLine = createChadLines();
+  let nextLineAt = 120, nextSpotAt = spotInterval, pendingAnnouncement = null, lastAnnouncement = '', speechEpoch = 0, newsPending = false, newsToken = null;
   let running = false, starting = false, closing = false;
   let generation = 0, lastInfo = null, namingEvent = null, namingSequence = 0, infoEvents = [], recent = [], current = null, ordinal = 0;
   let audibleVoices = null, queuedVoices = null, previousBeatOnly = false;
   let voiceBootError = null;
   let startedAt = null, renderedFrames = 0, nextFrameAt = 0, lastWorldAt = 0, lastBrief = null, voiceSamples = null, voiceAt = 0, speaking = false, pendingSpeech = null;
+  const left = new Float32Array(frameSize), right = new Float32Array(frameSize), music = new Int16Array(frameSize * 2);
+  let musicGain = speechFade;
   let lastError = storageError, transportState = { phase: 'off' }, chain = Promise.resolve(), persistence = Promise.resolve(), captureChain = Promise.resolve();
   const jobs = new Map(), tasks = new Set();
   const serialized = task => { const result = chain.then(task); chain = result.catch(() => {}); return result; };
@@ -88,26 +130,39 @@ export async function createJazzRadio({ dataDir, signer, enabled = false, now = 
     return result;
   }
   function announce(text) {
-    if (!saved.voice || !running || closing) return Promise.resolve();
+    if (!saved.voice || !saved.announcer.volume || !running || closing) return Promise.resolve();
     if (speaking || voiceSamples) { pendingSpeech = text; return; }
-    const token = generation; speaking = true;
+    const token = generation, epoch = speechEpoch; speaking = true;
     return remember((async () => {
-      try { const result = await voice.synthesize(text + ' ' + chadSignoff); if (result && running && saved.voice && generation === token) { voiceSamples = result.samples; voiceAt = 0; } }
+      try {
+        const result = await voice.synthesize([text, saved.announcer.signoff].filter(Boolean).join(' '));
+        if (result?.samples instanceof Int16Array && result.samples.length > 0 && result.samples.length % 2 === 0
+          && result.samples.length <= rate * 2 * 60 && running && saved.voice && generation === token && epoch === speechEpoch) {
+          voiceSamples = result.samples; voiceAt = 0; lastAnnouncement = text;
+        }
+      }
       catch { /* Voice is optional. Its failure must never interrupt the music. */ }
       finally { speaking = false; }
     })());
   }
   function composition() {
-    return { style: saved.settings.style, tempo: saved.settings.tempo, swing: saved.settings.swing / 100,
-      beatsPerBar: saved.settings.beatsPerBar, phraseBars: saved.settings.phraseBars,
-      beatPattern: saved.settings.beatPattern, beatOnly: saved.settings.beatOnly,
-      keyRoot: saved.settings.keyRoot, favorLikes: saved.settings.favorLikes,
-      favoriteProgressions: saved.settings.favorLikes === false ? [] : learning.favorites() };
+    return { ...validateJazzArrangement(saved.settings), style: saved.settings.style, tempo: saved.settings.tempo, swing: saved.settings.swing / 100,
+      favoriteProgressions: saved.settings.favorLikes === false ? [] : saved.progressions ?? learning.favorites() };
   }
   async function learn(eventId, source, info, chords) {
     const passage = jazzLearningPassage(info, chords);
     const result = await learning.remember({ eventId, source, passage });
-    if (result.learned) renderer?.configure({ composition: composition() });
+    if (result.learned) {
+      if (saved.progressions) {
+        const matches = entry => entry.style === passage.style && entry.chords.length === passage.chords.length
+          && entry.chords.every((chord, index) => (chord.root - entry.tonic + 12) % 12 === (passage.chords[index].root - passage.tonic + 12) % 12
+            && chord.quality === passage.chords[index].quality);
+        const previous = saved.progressions.find(matches);
+        saved.progressions = [{ ...passage, weight: Math.min(100, (previous?.weight ?? 0) + 1) }, ...saved.progressions.filter(entry => !matches(entry))].slice(0, 32);
+        try { await persist(); } catch { /* The feedback journal is already durable. */ }
+      }
+      renderer?.configure({ composition: { favoriteProgressions: composition().favoriteProgressions } });
+    }
     return result;
   }
   function learnSaved(receipt) {
@@ -118,25 +173,50 @@ export async function createJazzRadio({ dataDir, signer, enabled = false, now = 
   }
   function settingsAnnouncement(reason) {
     clearTimeout(announceTimer);
-    announceTimer = setTimeout(() => announce(`${reason} ${DJ_STYLES[saved.settings.style].name}, ${saved.settings.tempo} beats per minute.`), 1200);
-    announceTimer.unref?.();
+    pendingAnnouncement = reason;
   }
-  function worldAnnouncement() {
-    if (!saved.voice || !running || speaking) return;
-    lastWorldAt = now(); const token = generation;
-    remember((async () => { try { const brief = await world.brief(); if (generation !== token || !running) return; lastBrief = brief; announce(brief.text); } catch { announce('World updates are unavailable at the moment.'); } })());
+  function worldAnnouncement(force = false) {
+    if (!saved.voice || !running || speaking || newsPending || (!saved.announcer.news && !force)) return;
+    lastWorldAt = now(); const token = generation; newsToken = token; newsPending = true;
+    remember((async () => {
+      try { const brief = await world.brief(); if (generation !== token || !running) return; lastBrief = brief; announce(brief.text); }
+      catch { if (generation === token && running) announce('World updates are unavailable at the moment.'); }
+      finally { if (newsToken === token) newsPending = false; }
+    })());
   }
-  function applySettings(settings, newSet = false) {
+  const levels = () => Object.fromEntries(['piano', 'bass', 'drums'].map(key => [key, saved.settings.trackMutes[key] ? 0 : saved.settings[key] / 100]));
+  function applySettings(settings, newSet = false, phrase = false, seed) {
+    saved.rotation.currentCode = '';
+    const previousInterval = saved.settings.shuffleMinutes;
     saved.settings = validateRadioSettings(settings); saved.revision++;
-    if (newSet) saved.seed = freshSeed();
-    renderer?.configure({ composition: { ...composition(),
-      ...(newSet ? { seed: saved.seed, newSet: true } : {}) } });
-    renderer?.configure({ scene: { id: 'radio-' + saved.revision, composition: composition(),
-      levels: Object.fromEntries(['piano', 'bass', 'drums'].map(key => [key, saved.settings[key] / 100])) } });
+    if (newSet) saved.seed = seed ?? freshSeed();
+    if (previousInterval !== saved.settings.shuffleMinutes) saved.nextShuffleAt = saved.settings.shuffleMinutes ? now() + saved.settings.shuffleMinutes * 60000 : null;
+    const next = { ...composition(), ...(newSet ? { seed: saved.seed, newSet: true } : {}) };
+    if (phrase) renderer?.configure({ scene: { id: 'radio-' + saved.revision, composition: next, levels: levels() } });
+    else renderer?.configure({ composition: next, levels: levels() });
   }
   function shuffle(reason) {
-    applySettings(djShuffleSettings(saved.settings, freshSeed()), true);
+    const mix = djShuffleSettings(saved.settings, freshSeed(), { varyKey: saved.settings.shuffleKey,
+      varyMeter: saved.settings.shuffleMeter, tonic: lastInfo?.tonic });
+    applySettings({ ...saved.settings, ...mix }, false, true);
     settingsAnnouncement(reason); return persist();
+  }
+  function timedShuffle() {
+    const choice = chooseJazzRadioRotation({ stations: rotationStations, source: saved.settings.shuffleMode,
+      cursor: saved.rotation.cursor, nextIsStation: saved.rotation.nextIsStation,
+      currentCode: saved.rotation.currentCode, mood: saved.settings.mood });
+    saved.rotation.cursor = choice.cursor;
+    saved.rotation.nextIsStation = choice.nextIsStation;
+    if (choice.kind === 'random') return shuffle('It is time for a player shuffle.');
+    if (choice.kind === 'station') {
+      const { settings, seed, progressions, name } = choice.station;
+      const timing = Object.fromEntries(['mood', 'shuffleMinutes', 'shuffleMode', 'shuffleKey', 'shuffleMeter'].map(key => [key, saved.settings[key]]));
+      saved.progressions = progressions;
+      applySettings({ ...settings, ...timing }, true, true, seed);
+      saved.rotation.currentCode = choice.code;
+      settingsAnnouncement(name ? 'Up next, ' + name + '.' : 'A saved station is up next.');
+    }
+    return persist();
   }
   function finishChord() {
     if (!current) return;
@@ -173,27 +253,40 @@ export async function createJazzRadio({ dataDir, signer, enabled = false, now = 
         seed: i.seed, set: i.set, style: i.style, tempo: i.tempo, swing: i.swing, key: i.key, bar: i.bar, chorus: i.chorus, beat: i.beat,
         ...(i.tonic === undefined ? {} : { tonic: i.tonic, beatsPerBar: i.beatsPerBar, beatPattern: i.beatPattern, beatOnly: i.beatOnly }),
         voices: Object.fromEntries(Object.entries(i.playerVoices||{}).map(([part,value])=>[part,value?{digest:value.digest}:null])),
-        startedAt: new Date(startedAt + mark.frame / rate * 1000).toISOString() } };
+        startedAt: new Date(startedAt + (renderedFrames + mark.frame - frameStart) / rate * 1000).toISOString() } };
       begin = at;
     }
     if (current && begin < frameSize) { const copy = pcm.slice(begin * 2); current.chunks.push(copy); current.samples += copy.length; }
   }
   function renderFrame() {
     if (!renderer || !running) return;
-    const left = new Float32Array(frameSize), right = new Float32Array(frameSize), music = new Int16Array(frameSize * 2), output = new Int16Array(frameSize * 2);
-    infoEvents = []; const frameStart = renderer.frame; renderer.render(left, right);
-    const roomResetAt = infoEvents.find(mark => mark.resetRoom)?.frame;
-    for (let i = 0; i < frameSize; i++) {
-      if (roomResetAt === frameStart + i) room = new JazzRoom();
-      const stereo = room.sample(left[i], right[i], saved.settings.room / 100);
-      for (let channel = 0; channel < 2; channel++) {
-        const j = i * 2 + channel; music[j] = Math.round(Math.max(-1, Math.min(1, stereo[channel])) * 32767);
-        const speech = voiceSamples && voiceAt < voiceSamples.length ? voiceSamples[voiceAt++] / 32768 : null;
-        output[j] = speech === null ? music[j] : Math.round(Math.tanh(stereo[channel] * 0.27 + speech * 0.8) * 32767);
+    const output = new Int16Array(frameSize * 2);
+    if (voiceSamples && musicGain === 0) {
+      // Preparation never holds the music. Only a complete local speech clip
+      // pauses the renderer; continuous stream frames still reach all listeners.
+      // No announcer frame enters the eight-chord musical recording.
+      for (let index = 0; index < frameSize && voiceAt < voiceSamples.length; index++) {
+        const edge = Math.min(voiceAt / 2, (voiceSamples.length - voiceAt - 2) / 2, speechFade);
+        const level = edge / speechFade * saved.announcer.volume / 100;
+        output[index * 2] = Math.round(voiceSamples[voiceAt++] * level);
+        output[index * 2 + 1] = Math.round(voiceSamples[voiceAt++] * level);
       }
-      if (voiceSamples && voiceAt >= voiceSamples.length) { voiceSamples = null; voiceAt = 0; }
+      if (voiceAt >= voiceSamples.length) { voiceSamples = null; voiceAt = 0; }
+    } else {
+      infoEvents = []; const frameStart = renderer.frame; renderer.render(left, right);
+      const roomResetAt = infoEvents.find(mark => mark.resetRoom)?.frame;
+      for (let i = 0; i < frameSize; i++) {
+        musicGain = voiceSamples ? Math.max(0, musicGain - 1) : Math.min(speechFade, musicGain + 1);
+        if (roomResetAt === frameStart + i) room = new JazzRoom();
+        const stereo = room.sample(left[i], right[i], saved.settings.room / 100);
+        for (let channel = 0; channel < 2; channel++) {
+          const j = i * 2 + channel; music[j] = Math.round(Math.max(-1, Math.min(1, stereo[channel])) * 32767);
+          output[j] = Math.round(music[j] * musicGain / speechFade);
+        }
+      }
+      recordPcm(music, infoEvents, frameStart);
     }
-    recordPcm(music, infoEvents, frameStart); renderedFrames += frameSize;
+    renderedFrames += frameSize;
     if (!speaking && !voiceSamples && pendingSpeech) { const next = pendingSpeech; pendingSpeech = null; announce(next); }
     monitor?.writeFrame(output);
     if (castReady) {
@@ -203,13 +296,14 @@ export async function createJazzRadio({ dataDir, signer, enabled = false, now = 
     }
   }
   function periodic() {
-    if (saved.neverStop && saved.nextShuffleAt !== null && now() >= saved.nextShuffleAt) {
+    const interval = saved.settings.shuffleMinutes * 60000;
+    if (interval && saved.nextShuffleAt !== null && now() >= saved.nextShuffleAt) {
       // A jump over several hours makes one new choice; never replay a backlog.
-      const missed = Math.floor((now() - saved.nextShuffleAt) / JAZZ_HOUR) + 1;
-      saved.nextShuffleAt += missed * JAZZ_HOUR;
-      remember(shuffle('It is time for the hourly player shuffle.').catch(() => {}));
+      const missed = Math.floor((now() - saved.nextShuffleAt) / interval) + 1;
+      saved.nextShuffleAt += missed * interval;
+      remember(timedShuffle().catch(() => {}));
     }
-    if (saved.voice && now() - lastWorldAt >= 15 * 60000) worldAnnouncement();
+    if (saved.voice && saved.announcer.news && now() - lastWorldAt >= newsInterval) worldAnnouncement();
   }
   function schedule(token) {
     if (!automatic || !running || generation !== token || closing) return;
@@ -225,7 +319,7 @@ export async function createJazzRadio({ dataDir, signer, enabled = false, now = 
   }
   async function haltResources() {
     running = false; generation++; clearTimeout(timer); clearTimeout(castTimer); clearTimeout(announceTimer);
-    castReady = false; voiceSamples = null; pendingSpeech = null;
+    castReady = false; voiceSamples = null; pendingSpeech = null; pendingAnnouncement = null; speechEpoch++; newsPending = false; newsToken = null;
     for (const job of jobs.values()) if (job.status === 'collecting') { job.status = 'failed'; job.message = 'The passage ended before eight chords were recorded. Your saved recordings are safe.'; }
     const activeTransport = transport, activeMonitor = monitor; transport = null; monitor = null; renderer = null;
     await Promise.allSettled([activeTransport?.stop(), activeMonitor?.close()]);
@@ -259,16 +353,22 @@ export async function createJazzRadio({ dataDir, signer, enabled = false, now = 
     requireEnabled(); if (running || starting) return; starting = true; lastError = null;
     try {
       if (!bank) {
-        try { bank = await playerVoices.initialBank(); }
+        await prepareOriginalBank();
+        try {
+          const prepared = await playerVoices.initialBank();
+          bank = prepared ? mergeJazzRadioBank(originalBank, prepared, playerVoices.recipes().assignments) : originalBank;
+        }
         catch {
           if (closing) throw error('Keeper is closing.', 503);
           voiceBootError = 'The saved voices could not be prepared. Jazz is playing with the original trio.';
         }
-        bank ||= bankFactory(24000);
+        bank ||= originalBank;
       }
+      if (closing) throw error('Keeper is closing.', 503);
       room = new JazzRoom(); recent = []; current = null; ordinal = 0; renderedFrames = 0; lastInfo = null;
       audibleVoices = voiceBootError ? { piano: null, bass: null, drums: null } : playerVoices.status().parts;
       queuedVoices = null; previousBeatOnly = false;
+      nextLineAt = 120; nextSpotAt = spotInterval; musicGain = speechFade;
       renderer = new DJRenderer(rate, bank, { ...composition(), seed: saved.seed }, info => {
         if (info.partApplied || info.partRejected) { namingEvent = { sequence: ++namingSequence, info }; return; }
         if (typeof info.beat !== 'number') return;
@@ -280,8 +380,20 @@ export async function createJazzRadio({ dataDir, signer, enabled = false, now = 
         previousBeatOnly = info.beatOnly;
         lastInfo = { ...info, playerVoices: audibleVoices };
         if (info.chords.some(c => c.beat === info.beat)) infoEvents.push({ frame: Math.round(info.seconds * rate), info:lastInfo, resetRoom });
+        if (info.beat === 0 && saved.voice) {
+          const solo = { sax: 'Take it away, tenor.', piano: 'Let’s give the keys a little room.', bass: 'The bass has the floor.',
+            scat: 'A few words without words from our singer.', drums: 'A little room for the drummer.' }[info.solo];
+          if (pendingAnnouncement && info.style === saved.settings.style && info.tempo === saved.settings.tempo) {
+            const reason = pendingAnnouncement; pendingAnnouncement = null;
+            announce(`${reason} ${DJ_STYLES[info.style].name}, ${info.tempo} beats per minute.`);
+          } else if (saved.announcer.oneLiners && info.soloStarted && solo) announce(solo);
+          else if (saved.announcer.spots && info.seconds >= nextSpotAt && !speaking && !voiceSamples) {
+            nextSpotAt = info.seconds + spotInterval; announce(tipSpot);
+          }
+          else if (saved.announcer.oneLiners && info.seconds >= nextLineAt) { nextLineAt = info.seconds + 120; announce(chadLine()); }
+        }
       });
-      renderer.configure({ levels: Object.fromEntries(['piano', 'bass', 'drums'].map(key => [key, saved.settings[key] / 100])) });
+      renderer.configure({ levels: levels() });
       const token = ++generation; let monitorFailed = false;
       monitor = await monitorFactory({ onFailure: () => {
         if (generation !== token) return; monitorFailed = true;
@@ -291,12 +403,21 @@ export async function createJazzRadio({ dataDir, signer, enabled = false, now = 
       running = true; startedAt = now(); nextFrameAt = performance.now();
       startCast(token);
       if (monitorFailed) throw new Error('The listening encoder stopped during startup.');
-      saved.running = true; if (saved.neverStop && saved.nextShuffleAt === null) saved.nextShuffleAt = now() + JAZZ_HOUR;
+      saved.running = true; if (saved.settings.shuffleMinutes && saved.nextShuffleAt === null) saved.nextShuffleAt = now() + saved.settings.shuffleMinutes * 60000;
       await persist();
       if (monitorFailed) throw new Error('The listening encoder stopped during startup.');
       schedule(token); if (saved.voice) worldAnnouncement();
     } catch { await haltResources(); lastError = 'Jazz could not start its server broadcast. Check the app connection and audio dependencies, then try Start again.'; throw error(lastError, 503); }
     finally { starting = false; }
+  }
+  async function prepareOriginalBank() {
+    if (!originalBank) {
+      const prepared = await createJazzRadioBank({ bankFactory: bankFactory ?? djMakeBank,
+        recordings: bankFactory === undefined, signal: voiceBuild.signal });
+      originalBank = prepared.bank;
+      samplesStatus = { ready: true, recordedParts: prepared.recordedParts, fallbackParts: prepared.fallbackParts };
+    }
+    return originalBank;
   }
   let recoveryPending = false;
   async function recover(message) {
@@ -309,8 +430,14 @@ export async function createJazzRadio({ dataDir, signer, enabled = false, now = 
   }
   const service = {
     status() {
-      return { enabled, running, starting, neverStop: saved.neverStop, voice: saved.voice, revision: saved.revision, settings: { ...saved.settings },
+      return { enabled, running, starting, neverStop: saved.neverStop, voice: saved.voice, revision: saved.revision, seed: saved.seed, settings: structuredClone(saved.settings),
         startedAt, seconds: Math.floor(renderedFrames / rate), nextShuffleAt: saved.nextShuffleAt,
+        musicSeconds: renderer ? renderer.frame / rate : lastInfo?.seconds ?? 0,
+        canLike: running && Boolean(lastInfo) && !lastInfo.beatOnly && learning.status().available,
+        rotation: { count: rotationStations.length,
+          name: rotationStations.find(entry => entry.code === saved.rotation.currentCode)?.station.name ?? '' },
+        saxQueued: Boolean(renderer?.composer.saxQueued), samples: structuredClone(samplesStatus),
+        announcer: { enabled: saved.voice, ...saved.announcer, preparing: speaking, speaking: Boolean(voiceSamples), newsPending, lastLine: lastAnnouncement },
         listenerUrl: running ? saved.invitation.url : null, transport: transportState, error: lastError,
         info: lastInfo, namingEvent, color: tickAt(now()), canDig: running && recent.length >= 4 && library.status().available,
         recentChords: [...recent.slice(-7).map(c => c.meta), ...(current ? [current.meta] : [])],
@@ -329,32 +456,105 @@ export async function createJazzRadio({ dataDir, signer, enabled = false, now = 
     }); },
     settings(input) { return serialized(async () => {
       requireEnabled();
-      const next = validateRadioSettings(input);
-      if (!Object.hasOwn(input, 'mood')) next.mood = saved.settings.mood;
+      if (!input || typeof input !== 'object' || Array.isArray(input)) throw error('Choose valid Jazz settings.');
+      const merged = { ...saved.settings, ...input };
+      if (merged.shuffleMode !== saved.settings.shuffleMode) throw error('Choose the shuffle source from the station rotation control.');
+      if (Object.hasOwn(input, 'trackMutes') && input.trackMutes && typeof input.trackMutes === 'object' && !Array.isArray(input.trackMutes)) merged.trackMutes = { ...saved.settings.trackMutes, ...input.trackMutes };
+      const next = validateRadioSettings(merged);
+      if (Object.hasOwn(input, 'shuffleMinutes')) saved.shuffleFromLock = false;
       const changeMood = next.mood !== saved.settings.mood && next.mood !== 'balanced';
-      applySettings(changeMood ? djShuffleSettings(next, freshSeed(), { keepStyle: true }) : next);
+      applySettings(changeMood ? { ...next, ...jazzCurrentMoodMix(next, freshSeed()) } : next, false, changeMood);
       await persist(); settingsAnnouncement('The Jazz settings changed.'); return service.status();
     }); },
     shuffle() { return serialized(async () => { requireEnabled(); await shuffle('The players have a new arrangement.'); return service.status(); }); },
-    newSet() { return serialized(async () => { requireEnabled(); applySettings(saved.settings, true); await persist(); settingsAnnouncement('A fresh improvisation is beginning.'); return service.status(); }); },
+    rotation(input) { return serialized(async () => {
+      requireEnabled();
+      if (!input || typeof input !== 'object' || Object.keys(input).some(key => !['source', 'codes'].includes(key))
+        || !JAZZ_SHUFFLE_MODES.includes(input.source)) throw error('Choose a valid shuffle source.');
+      const stations = await decodeJazzRadioStations(input.codes);
+      if (input.source !== 'random' && !stations.length) throw error('Save a station before choosing a saved rotation.');
+      saved.settings.shuffleMode = input.source;
+      saved.rotation = { ...emptyRotation(), codes: stations.map(entry => entry.code) };
+      rotationStations = stations; saved.revision++;
+      await persist(); return service.status();
+    }); },
+    newSet() { return serialized(async () => { requireEnabled(); applySettings(saved.settings, true, true); await persist(); settingsAnnouncement('A fresh improvisation is beginning.'); return service.status(); }); },
+    station() { return { settings: structuredClone(saved.settings), seed: saved.seed, progressions: structuredClone(saved.progressions ?? learning.favorites()) }; },
+    recallStation(input) { return serialized(async () => {
+      requireEnabled();
+      if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).some(key => !['settings','seed','progressions'].includes(key))
+        || !Number.isInteger(input.seed) || input.seed < 1 || input.seed > 0xffffffff) throw error('Choose a valid shared station.');
+      const next = validateRadioSettings(input.settings), progressions = stationProgressions(input.progressions);
+      next.shuffleMode = saved.settings.shuffleMode;
+      if (!Object.hasOwn(input.settings, 'mood')) next.mood = saved.settings.mood;
+      saved.progressions = progressions;
+      saved.shuffleFromLock = false;
+      applySettings(next, true, true, input.seed); await persist(); settingsAnnouncement('Your shared station is ready.'); return service.status();
+    }); },
+    like(input) { return serialized(async () => {
+      requireEnabled();
+      if (!input || typeof input !== 'object' || Object.keys(input).some(key => key !== 'requestId') || !validJazzRequestId(input.requestId)) throw error('A fresh like request is required.');
+      if (learning.hasEvent(input.requestId, 'liked')) return { ...service.status(), like: { requestId: input.requestId, learned: false, duplicate: true } };
+      if (!running || !lastInfo || lastInfo.beatOnly) throw error('Let a chord play before liking this progression.', 409);
+      const matching = [...recent.map(chord => chord.meta), ...(current ? [current.meta] : [])]
+        .filter(chord => chord.style === lastInfo.style && chord.key === lastInfo.key && chord.set === lastInfo.set && chord.seed === lastInfo.seed).slice(-8);
+      const chords = matching.length ? matching : lastInfo.chords.filter(chord => chord.beat <= lastInfo.beat);
+      const result = await learn(input.requestId, 'liked', lastInfo, chords);
+      return { ...service.status(), like: { requestId: input.requestId, ...result } };
+    }); },
     neverStop(value) { return serialized(async () => {
       requireEnabled(value === false); if (typeof value !== 'boolean') throw error('Choose whether Never stop is on.');
-      saved.neverStop = value; if (value) saved.running = true; saved.nextShuffleAt = value ? now() + JAZZ_HOUR : null; saved.revision++;
+      const locking = value && !saved.neverStop;
+      saved.neverStop = value; if (value) saved.running = true;
+      // Preserve the old hourly lock default while allowing an explicit timer
+      // to run independently from transport locking.
+      if (locking && !saved.settings.shuffleMinutes) {
+        saved.settings = { ...saved.settings, shuffleMinutes: 60 }; saved.shuffleFromLock = true;
+      } else if (!value && saved.shuffleFromLock) {
+        saved.settings = { ...saved.settings, shuffleMinutes: 0 }; saved.shuffleFromLock = false;
+      }
+      saved.nextShuffleAt = saved.settings.shuffleMinutes ? saved.nextShuffleAt ?? now() + saved.settings.shuffleMinutes * 60000 : null; saved.revision++;
       try { await persist(); }
       catch { lastError = value ? storageError : 'Never stop is unlocked for this run. Keeper could not save the change; press Stop to end the broadcast here, then repair storage before restarting.'; throw error(lastError, 503); }
-      if (value && !running) await startSource(); settingsAnnouncement(value ? 'Never stop is on. The players will shuffle each hour.' : 'Never stop is off. The broadcast can be stopped.');
+      if (value && !running) await startSource(); settingsAnnouncement(value ? 'Listen forever is on.' : 'Listen forever is off. The broadcast can be stopped.');
       return service.status();
     }); },
     voice(value) { return serialized(async () => {
       requireEnabled(); if (typeof value !== 'boolean') throw error('Choose whether voice updates are on.'); saved.voice = value; saved.revision++;
-      if (!value) { voiceSamples = null; pendingSpeech = null; clearTimeout(announceTimer); } await persist(); if (value) worldAnnouncement(); return service.status();
+      if (!value) { voiceSamples = null; pendingSpeech = null; speechEpoch++; clearTimeout(announceTimer); } await persist(); if (value) worldAnnouncement(); return service.status();
     }); },
+    announcer(input) { return serialized(async () => {
+      requireEnabled();
+      if (!input || typeof input !== 'object' || Array.isArray(input)
+        || Object.keys(input).some(key => !['enabled', ...Object.keys(JAZZ_ANNOUNCER_DEFAULTS)].includes(key))
+        || Object.hasOwn(input, 'enabled') && typeof input.enabled !== 'boolean') throw error('Choose valid announcer settings.');
+      const next = validateJazzAnnouncer({ ...saved.announcer, ...input });
+      if (Object.hasOwn(input, 'enabled')) saved.voice = input.enabled;
+      saved.announcer = next; saved.revision++;
+      if (!saved.voice || !next.volume) { voiceSamples = null; pendingSpeech = null; speechEpoch++; }
+      await persist(); return service.status();
+    }); },
+    readNews() {
+      requireEnabled(); if (!running || !saved.voice) throw error('Start Jazz and switch the announcer on before reading news.', 409);
+      if (speaking || voiceSamples || newsPending) throw error('An announcement is already playing or being prepared.', 409);
+      worldAnnouncement(true); return service.status();
+    },
+    saxSolo() {
+      requireEnabled(); if (!running || !saved.settings.sax || saved.settings.beatOnly) throw error('Start Jazz with the tenor sax enabled before cueing a solo.', 409);
+      renderer.configure({ cueSaxSolo: true }); return service.status();
+    },
     testVoice() { return serialized(async () => {
       requireEnabled(); if (!running || !saved.voice) throw error('Start Jazz and switch voice on before testing it.', 409);
       if (speaking || voiceSamples) throw error('An announcement is already playing. Try the voice test again shortly.', 409);
-      await announce(`The Jazz voice is ready. The band is playing ${DJ_STYLES[saved.settings.style].name}.`);
+      announce(`The Jazz voice is ready. The band is playing ${DJ_STYLES[saved.settings.style].name}.`);
       return service.status();
     }); },
+    testSpot() {
+      requireEnabled();
+      if (!running || !saved.voice || !saved.announcer.volume) throw error('Start Jazz and switch the announcer on before previewing the tip break.', 409);
+      if (speaking || voiceSamples || newsPending) throw error('An announcement is already playing or being prepared.', 409);
+      announce(tipSpot); return service.status();
+    },
     async learnNamed({ id, context }) {
       if (!enabled || closing) return;
       if (typeof id !== 'string' || !/^[a-f0-9]{32}$/.test(id)) throw error('Invalid named feedback.');
@@ -367,7 +567,8 @@ export async function createJazzRadio({ dataDir, signer, enabled = false, now = 
       let prepared;
       try { prepared = await playerVoices.assign(input.part, input.voice); }
       catch (failure) { if (failure.status) throw failure; throw error('Keeper could not prepare that player voice. Try another sound.', 503); }
-      bank = prepared.bank; queuedVoices = prepared.parts; voiceBootError = null;
+      await prepareOriginalBank();
+      bank = mergeJazzRadioBank(originalBank, prepared.bank, playerVoices.recipes().assignments); queuedVoices = prepared.parts; voiceBootError = null;
       renderer?.configure({ bank }); saved.revision++;
       settingsAnnouncement('A player has a new voice.'); return service.status();
     }); },

@@ -1,3 +1,10 @@
+# 0.19.17b — Doodle Jazz for the Pi
+
+- Open the current Jazz room from the Keeper sidebar, with twelve genres, independent player styles and named stations.
+- Play the recorded piano, bass, drums and tenor sax on the Pi. Local listening volume and mute leave the Pi playing.
+- Teach the band with **I dig this!**, or capture eight chords from **Earlier recordings**.
+- Chad prepares Piper Joe announcements offline and gives the band a break while he speaks.
+
 # 0.19.16b — Longer Piper Joe announcements
 
 - Allow longer world briefs extra time to finish on the Keeper while the music plays.

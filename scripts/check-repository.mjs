@@ -73,12 +73,16 @@ try {
   // This restricted expression grammar has the same meaning in Bash and JavaScript.
   const pattern = installer.match(/\[\[ \$file =~ (\S+) && \$file != \*\.\.\* \]\]/)?.[1];
   const alternatives = pattern?.match(/^\^\((.*)\)\$$/)?.[1]?.split('|');
-  if (!alternatives || alternatives.some(value => value !== 'public/[a-z0-9.-]+' && !/^[A-Za-z0-9_/-]+(?:\\\.[A-Za-z0-9_-]+)*$/.test(value))) fail('The Pi installer allowlist expression changed; review the compatibility check.');
+  const assetPatterns = new Set([
+    'public/[a-z0-9.-]+', 'public/jazz/[A-Za-z0-9_.-]+', 'public/jazz/beatmap/[a-z0-9.-]+',
+    'public/jazz/genre-art/[a-z0-9.-]+', 'public/jazz/sounds/[A-Za-z0-9_.-]+',
+  ]);
+  if (!alternatives || alternatives.some(value => !assetPatterns.has(value) && !/^[A-Za-z0-9_/-]+(?:\\\.[A-Za-z0-9_-]+)*$/.test(value))) fail('The Pi installer allowlist expression changed; review the compatibility check.');
   const runtimePattern = new RegExp(pattern);
   const accepted = name => runtimePattern.test(name) && !name.includes('..');
   const runtimeNames = (await read('keeper/pi/runtime-files.txt')).trim().split(/\r?\n/);
   for (const name of runtimeNames) if (!accepted(name)) fail(`The Pi installer rejects a published runtime file: ${name}`);
-  for (const name of ['../witness-key.json', 'public/../witness-key.json', '/server.mjs', 'pi/install.sh', 'garden-ledger.json', 'public/a..mjs', 'public/name with spaces.mjs']) {
+  for (const name of ['../witness-key.json', 'public/../witness-key.json', '/server.mjs', 'pi/install.sh', 'garden-ledger.json', 'public/a..mjs', 'public/name with spaces.mjs', 'public/jazz/sounds/../station.json', 'public/jazz/private/voice.json']) {
     if (accepted(name)) fail(`The Pi installer allowlist accepts an unsafe or non-runtime path: ${name}`);
   }
   const generated = await syncHa({ checkOnly: true });

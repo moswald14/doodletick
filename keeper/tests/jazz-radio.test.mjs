@@ -7,7 +7,7 @@ import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { createJazzRadio } from '../jazz-radio.mjs';
 import { djMakeBank } from '../public/jazz-core.mjs';
-import { DJ_GENRE_IDS } from '../public/jazz-genres.mjs';
+import { DJ_GENRE_IDS } from '../public/jazz/jazz-genres.mjs?v=2';
 import { JAZZ_DEFAULT_SETTINGS, JAZZ_HOUR } from '../public/jazz-radio-contract.mjs';
 import { newIdentity, sign, checkSignature, tickAt } from '../public/core.mjs';
 
@@ -51,7 +51,11 @@ async function fixture(t, options = {}) {
     radio = await createJazzRadio({ dataDir, signer, enabled: options.enabled !== false, now: () => time,
       transportFactory, monitorFactory, automatic: false, bankFactory: () => bank, world, voice,
       encoder: async samples => { encoded.push(samples.slice()); if (options.encoder) return options.encoder(samples); const bytes = Buffer.alloc(256, encoded.length); bytes.write('ID3'); return bytes; }, ...overrides });
-    radios.push(radio); return radio;
+    // Most regressions exercise an existing station with its explicit voice-off
+    // preference. Fresh announcer defaults have their own test below.
+    radios.push(radio);
+    if (radios.length === 1 && options.enabled !== false && !options.defaultAnnouncer && !radio.status().error) await radio.announcer({ enabled: false });
+    return radio;
   }
   t.after(async () => {
     for (const service of radios) await service.close();
@@ -160,10 +164,15 @@ test('two captures share the bounded eight-chord window and Stop interrupts only
   await until(() => radio.status().jobs.some(job => job.id === third.id && job.status === 'saved')); assert.equal(radio.library().count, 1);
 });
 
-test('voice is optional and is mixed into the cast without becoming part of a keepsake recording', async t => {
+test('prepared speech pauses musical time while a keepsake spans uninterrupted musical PCM', async t => {
   const env = await fixture(t), radio = await env.open(); await radio.settings({ ...JAZZ_DEFAULT_SETTINGS, piano: 0, bass: 0, drums: 0, room: 0 });
-  await radio.start(); assert.equal(env.voiceCalls.length, 0); assert.equal(env.worlds.length, 0); await radio.voice(true); await until(() => env.voiceCalls.length === 1); await flush();
-  env.advance(11); assert(env.transports[0].lastFrame.some(value => value !== 0)); const job = await radio.dig(randomUUID()); env.advance(12);
+  await radio.start(); assert.equal(env.voiceCalls.length, 0); assert.equal(env.worlds.length, 0); env.advance(11);
+  const job = await radio.dig(randomUUID());
+  await radio.voice(true); await until(() => radio.status().announcer.speaking); await flush();
+  env.advance(.03); const musicTime = radio.status().musicSeconds;
+  env.advance(11); assert(env.transports[0].lastFrame.some(value => value !== 0));
+  assert.equal(radio.status().musicSeconds, musicTime); assert.equal(radio.status().jobs[0].status, 'collecting');
+  await radio.voice(false); env.advance(12);
   await until(() => radio.status().jobs.some(value => value.id === job.id && value.status === 'saved'));
   assert.equal(env.encoded.length, 1); assert(env.encoded[0].every(value => value === 0), 'keepsake excludes the announcer while all musical instruments are silent');
   await radio.voice(false); env.advance(0.1); assert(env.transports[0].lastFrame.every(value => value === 0)); assert.equal(radio.status().running, true);

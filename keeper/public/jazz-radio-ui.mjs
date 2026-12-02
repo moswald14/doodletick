@@ -95,7 +95,7 @@ export async function initializeJazzRadioUI() {
       try { const url = new URL(source.url); if (url.protocol !== 'https:') continue; const a = document.createElement('a'); a.href = url.href; a.textContent = source.label; a.target = '_blank'; a.rel = 'noopener noreferrer'; $('world-sources').append(a, document.createTextNode(' ')); } catch {}
     }
     if (info) {
-      $('chord').textContent = info.chord; $('track-name').textContent = info.namedTitle || DJ_GENRES[info.style].name + ' · ' + info.key;
+      $('chord').textContent = info.chord; $('track-name').textContent = info.namedTitle || (DJ_GENRES[info.style]?.name ?? info.style) + ' · ' + info.key;
       const feel = info.beatOnly ? ' · Beat only' : info.fromFavorite ? ' · Favorite progression' : '';
       const beat = info.beatNumber ?? (Number.isFinite(info.beat) ? Math.floor(info.beat) + 1 : 1);
       $('track-info').textContent = info.tempo + ' BPM' + feel;

@@ -1,22 +1,47 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { tickAt } from '../public/core.mjs';
-import { createJazzWorld, parseJazzNews, JAZZ_NEWS_SOURCES, JAZZ_WORLD_CITIES, JAZZ_NEWS_REFRESH_MS, JAZZ_WEATHER_REFRESH_MS, JAZZ_NEWS_MAX_AGE_MS, JAZZ_WORLD_WEATHER_URL } from '../jazz-world.mjs';
+import { createJazzWorld, parseJazzNews, JAZZ_NEWS_SOURCES, JAZZ_WORLD_CITIES, JAZZ_NEWS_REFRESH_MS, JAZZ_WEATHER_REFRESH_MS, JAZZ_NEWS_MAX_AGE_MS, JAZZ_WORLD_WEATHER_URL, JAZZ_SHARED_BULLETIN_URL } from '../jazz-world.mjs';
 
 const START = Date.parse('2026-11-17T12:10:00Z');
 const item = ({ title = 'Scientists celebrate successful renewable energy milestone', url = 'https://www.nasa.gov/news-release/test-milestone/', at = START - 3600000 } = {}) => `<item><title><![CDATA[${title}]]></title><link>${url}</link><pubDate>${new Date(at).toUTCString()}</pubDate></item>`;
 const rss = (...items) => `<?xml version="1.0"?><rss version="2.0"><channel>${items.join('')}</channel></rss>`;
 const newsResponse = (source, at = START) => new Response(rss(item({ at: at - 3600000, url: source.name === 'NASA' ? 'https://www.nasa.gov/news-release/test-milestone/' : 'https://news.un.org/en/story/2026/11/test-milestone' })), { headers: { 'content-type': 'application/rss+xml' } });
 function weatherData(at = START) { return JAZZ_WORLD_CITIES.map((city, index) => ({ latitude: city.latitude, longitude: city.longitude, current: { time: Math.floor((at - 600000) / 1000), temperature_2m: 10 + index, weather_code: 3, is_day: index % 2 }, current_units: { temperature_2m: '°C', time: 'unixtime' } })); }
-function setup({ fetchImpl, timeoutMs } = {}) {
+function setup({ fetchImpl, timeoutMs, sharedBulletin } = {}) {
   let time = START; const calls = [];
-  const world = createJazzWorld({ now: () => time, timeoutMs, fetchImpl: async (url, options) => {
+  const world = createJazzWorld({ now: () => time, timeoutMs, sharedBulletin, fetchImpl: async (url, options) => {
     calls.push({ url, options });
     if (fetchImpl) return fetchImpl(url, options, time);
     return url === JAZZ_WORLD_WEATHER_URL ? new Response(JSON.stringify(weatherData(time))) : newsResponse(JAZZ_NEWS_SOURCES.find(source => source.url === url), time);
   } });
   return { world, calls, at: value => { time = value; } };
 }
+
+test('Keeper reads the same fresh bulletin as the website, then falls back to publisher news', async () => {
+  const posted = 'Volunteers have restored the community jazz archive.';
+  const source = 'https://news.example.org/archive';
+  const env = setup({ sharedBulletin: true, fetchImpl: async (url, options, time) => {
+    if (url === JAZZ_SHARED_BULLETIN_URL) return Response.json({
+      script: posted, publishedAt: new Date(START).toISOString(),
+      sources: [{ title: 'Archive project', url: source }, { title: 'Ignore', url: 'javascript:void(0)' }],
+    });
+    if (url === JAZZ_WORLD_WEATHER_URL) return Response.json(weatherData(time));
+    return newsResponse(JAZZ_NEWS_SOURCES.find(item => item.url === url), time);
+  } });
+  try {
+    const first = await env.world.brief();
+    assert.equal(first.news.source, 'Doodle Jazz');
+    assert.ok(first.text.startsWith(posted));
+    assert.deepEqual(first.sourceUrls[0], { label: 'Archive project', url: source });
+    assert.equal(first.weather.status, 'fresh');
+    assert.deepEqual(new Set(env.calls.map(call => call.url)), new Set([JAZZ_SHARED_BULLETIN_URL, JAZZ_WORLD_WEATHER_URL]));
+    env.at(START + 4 * 3600000 + 1);
+    const later = await env.world.brief();
+    assert.match(later.news.source, /NASA|UN News/);
+    assert.doesNotMatch(later.text, /community jazz archive/);
+  } finally { env.world.close(); }
+});
 
 test('world briefs stay idle until requested, fetch fixed sources, rotate geography and report the actual Doodle color', async () => {
   const env = setup(); assert.equal(env.calls.length, 0);

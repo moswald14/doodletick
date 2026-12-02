@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // This module is shared by the server, browser and audio thread. It contains no credentials.
-import { DJ_GENRE_IDS } from './jazz-genres.mjs';
+import { DJ_GENRE_IDS } from './jazz/jazz-genres.mjs';
 import { validateJazzArrangement } from './jazz-radio-contract.mjs';
 export const JAZZ_CHORD_QUALITIES = Object.freeze(['maj9', 'm9', '13', '7', '7♭9', 'ø7', '6/9', 'm6', '9']);
 export const PEPE_CHAIN_ID = '0x1';

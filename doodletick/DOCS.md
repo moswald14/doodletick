@@ -1,4 +1,4 @@
-# Doodle Tick Keeper 0.19.16b for Home Assistant
+# Doodle Tick Keeper 0.19.17b for Home Assistant
 
 This app keeps a local room directory, signed witness, shared mushroom garden and Doodleverse Core node online. It serves the creator vault, file library, arcade, color clock, native wallet and GPU miner through Home Assistant's authenticated Web UI. Your computer performs GPU mining; the Home Assistant node validates blocks and payments.
 
@@ -10,7 +10,7 @@ Open **Studio → Export → Make share file** in Keeper. Choose what to share a
 
 Add `https://github.com/moswald14/doodletick` through **Settings → Apps → Install app → Repositories**, then install **Doodle Tick Keeper**. Home Assistant OS must use 64-bit ARM or AMD64. Supervisor downloads the image for your device from the project's registry. For a new installation, start it and open **Web UI**. If replacing a local app, complete [the offline migration](MIGRATION.md) before the repository app's first start.
 
-For an existing repository installation, make a backup and choose **Update** on that app. If the update is missing, check for updates in the app store and confirm that the app comes from `moswald14/doodletick`. After restart, verify the original Keeper identity and the **DOODLE TICK 0.19.6b** label. Then enable **Start on boot**, **Watchdog** and **Auto update**.
+For an existing repository installation, make a backup and choose **Update** on that app. If the update is missing, check for updates in the app store and confirm that the app comes from `moswald14/doodletick`. After restart, verify the original Keeper identity and the **DOODLE TICK 0.19.17b** label. Then enable **Start on boot**, **Watchdog** and **Auto update**.
 
 ## Mine and send native DVC
 

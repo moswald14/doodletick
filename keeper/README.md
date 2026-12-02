@@ -1,4 +1,4 @@
-# Doodle Tick Keeper 0.19.16b
+# Doodle Tick Keeper 0.19.17b
 
 Unlock the creator vault and open **Total DVC** to see native DVC across this account’s tracked addresses on the connected network. Open **Doodleverse Coin** to check the node and mempool, save a reward address, or manage encrypted native wallets in this browser.
 

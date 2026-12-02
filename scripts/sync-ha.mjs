@@ -140,22 +140,23 @@ export async function syncHa({ checkOnly = false, root = repositoryRoot } = {}) 
   }
   const expected = new Map();
   for (const name of names.filter(name => !name.startsWith('pi/') && name !== 'public/sw.mjs')) {
-    expected.set(name, adaptForHomeAssistant(name, await readFile(path.join(source, name), 'utf8')));
+    const bytes = await readFile(path.join(source, name));
+    expected.set(name, name.startsWith('public/jazz/') ? bytes : Buffer.from(adaptForHomeAssistant(name, bytes.toString('utf8'))));
   }
   const extras = (await filesUnder(target)).filter(name => !expected.has(name));
   if (extras.length) throw new Error('Unexpected generated runtime files (review and remove intentionally):\n' + extras.map(name => '  ' + name).join('\n'));
   const changed = [];
   for (const [name, wanted] of expected) {
     let actual;
-    try { actual = await readFile(path.join(target, name), 'utf8'); }
+    try { actual = await readFile(path.join(target, name)); }
     catch (error) { if (error.code !== 'ENOENT') throw error; }
-    if (actual !== wanted) changed.push(name);
+    if (!actual?.equals(wanted)) changed.push(name);
   }
   if (checkOnly && changed.length) throw new Error('Missing or stale generated runtime files; run node scripts/sync-ha.mjs:\n' + changed.map(name => '  ' + name).join('\n'));
   if (!checkOnly) {
     for (const name of changed) {
       await mkdir(path.dirname(path.join(target, name)), { recursive: true });
-      await writeFile(path.join(target, name), expected.get(name), 'utf8');
+      await writeFile(path.join(target, name), expected.get(name));
     }
   }
   return { files: expected.size + core.files, changed: changed.length + core.changed };

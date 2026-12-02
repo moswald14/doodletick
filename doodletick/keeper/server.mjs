@@ -20,6 +20,7 @@ import { createMozCorpWorldHttpHandler } from './mozcorp-world-http.mjs';
 import { createJazzNamingService, createJazzNamingHttpHandler } from './jazz-name.mjs';
 import { createJazzRadio } from './jazz-radio.mjs';
 import { createJazzRadioHttpHandler } from './jazz-radio-http.mjs';
+import { jazzPlayerFiles } from './jazz-player-assets.mjs';
 import { createDotlandsStore } from './dotlands-store.mjs';
 import { createDotlandsHttpHandler } from './dotlands-http.mjs';
 
@@ -77,7 +78,8 @@ export async function createKeeperServer({ dataDir = path.join(root, '.doodletic
   const handleJazzRadio = createJazzRadioHttpHandler(jazzRadio);
   const dotlands = await createDotlandsStore({ dataDir, identity, chargeAdmission: args => garden.chargeArcadeAdmission(args) });
   const handleDotlands = createDotlandsHttpHandler({ store: dotlands });
-  const types = { '.txt': 'text/plain; charset=utf-8', '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.svg': 'image/svg+xml', '.webmanifest': 'application/manifest+json' };
+  const types = { '.txt': 'text/plain; charset=utf-8', '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.svg': 'image/svg+xml', '.webmanifest': 'application/manifest+json',
+    '.flac': 'audio/flac', '.jpg': 'image/jpeg', '.md': 'text/plain; charset=utf-8' };
   const allowedFiles = new Set(['clock-wheel.mjs', 'index.html', 'app.mjs', 'core.mjs', 'style.css', 'logo.svg', 'files.css', 'files-ui.mjs', 'licenses.mjs', 'archive.mjs', 'file-store.mjs', 'peers.mjs', 'manifest.webmanifest', 'sw.mjs', 'theme.mjs', 'theme.css']);
   for (const file of ['dotlands-ui.mjs', 'dotlands-protocol.mjs', 'dotlands-bridge.js', 'dotlands-engine.js', 'dotlands-app.js', 'dotlands.html', 'dotlands.css']) allowedFiles.add(file);
   for (const file of ['spirograph.mjs', 'spirograph-auth.mjs', 'vpn-description.mjs', 'vpn-transport.mjs', 'vpn-ui.mjs', 'arcade.css', 'arcade-ui.mjs', 'arcade-canvas.mjs', 'arcade-room.mjs', 'arcade-store.mjs', 'arcade-link.mjs', 'game-engine.mjs', 'workshop.mjs']) allowedFiles.add(file);
@@ -91,6 +93,7 @@ export async function createKeeperServer({ dataDir = path.join(root, '.doodletic
   for (const file of ['phrase-core.mjs', 'phrase-store.mjs', 'phrase-ui.mjs', 'phrase.css', 'phrase-dictionary.json', 'phrase-attestations.json']) allowedFiles.add(file);
   for (const file of ['phrase-notices.mjs', 'phrase-notices.txt']) allowedFiles.add(file);
   for (const file of ['jazz.html', 'jazz.css', 'jazz-core.mjs', 'jazz-player.mjs', 'jazz-worklet.mjs']) allowedFiles.add(file);
+  for (const file of jazzPlayerFiles) allowedFiles.add('jazz/' + file);
   for (const file of ['jazz-name-contract.mjs', 'jazz-name-client.mjs', 'jazz-name-ui.mjs']) allowedFiles.add(file);
   for (const file of ['jazz-settings.mjs', 'jazz-cast.mjs', 'vdoninja-sdk.js', 'vdoninja-sdk-license.txt']) allowedFiles.add(file);
   for (const file of ['jazz-radio-ui.mjs', 'jazz-radio-contract.mjs', 'jazz-radio.css', 'jazz-genres.mjs', 'jazz-band-ui.mjs', 'jazz-dot-voices.mjs']) allowedFiles.add(file);
@@ -109,7 +112,7 @@ export async function createKeeperServer({ dataDir = path.join(root, '.doodletic
   const server = http.createServer(async (req, res) => {
     const address = server.address();
     const hostnames = [`127.0.0.1:${address.port}`, `localhost:${address.port}`];
-    const send = (status, value, type = 'application/json; charset=utf-8') => { res.writeHead(status, { 'Content-Type': type }); res.end(typeof value === 'string' ? value : JSON.stringify(value)); };
+    const send = (status, value, type = 'application/json; charset=utf-8') => { res.writeHead(status, { 'Content-Type': type }); res.end(typeof value === 'string' || Buffer.isBuffer(value) ? value : JSON.stringify(value)); };
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
@@ -128,7 +131,7 @@ export async function createKeeperServer({ dataDir = path.join(root, '.doodletic
       if (await handleDotlands(req,res,url)) return;
       if (await handleDvc(req, res, url)) return;
       if (await vpn.handleLocal(req, res, url)) return;
-      if (req.method === 'GET' && url.pathname === '/api/status') return send(200, { version: '0.19.16b', mode: 'local-witness', publicKey: identity.publicKey, fingerprint: identity.fingerprint, receipts: count, tick: tickAt(), nativeCoin: { available: !dvcUnavailable, error: dvcUnavailable ? 'DVC_STORAGE' : null } });
+      if (req.method === 'GET' && url.pathname === '/api/status') return send(200, { version: '0.19.17b', mode: 'local-witness', publicKey: identity.publicKey, fingerprint: identity.fingerprint, receipts: count, tick: tickAt(), nativeCoin: { available: !dvcUnavailable, error: dvcUnavailable ? 'DVC_STORAGE' : null } });
       if (req.method === 'GET' && url.pathname === '/api/time') {
         const receivedAt = Date.now(), nonce = url.searchParams.get('nonce');
         if (!validTimeNonce(nonce) || url.searchParams.getAll('nonce').length !== 1) return send(400, { error: 'A fresh clock challenge is required.' });
@@ -153,13 +156,14 @@ export async function createKeeperServer({ dataDir = path.join(root, '.doodletic
       if (url.pathname === '/studio.html') res.setHeader('Content-Security-Policy', res.getHeader('Content-Security-Policy').replace("connect-src 'self'", "connect-src 'self' https://api.exchange.coinbase.com https://api.coingecko.com"));
       if (url.pathname === '/telephone.html') res.setHeader('Content-Security-Policy', res.getHeader('Content-Security-Policy').replace("connect-src 'self'", "connect-src 'self' https://api.gdeltproject.org"));
       if (url.pathname === '/jazz.html') res.setHeader('Content-Security-Policy', res.getHeader('Content-Security-Policy').replace("connect-src 'self'", "connect-src 'self' wss://apibackup.vdo.ninja https://turnservers.vdo.ninja"));
+      if (['/jazz/', '/jazz/index.html'].includes(url.pathname)) res.setHeader('Content-Security-Policy', res.getHeader('Content-Security-Policy') + "; media-src 'self' blob:");
       if (url.pathname === '/telephone-rhyme.html') res.setHeader('Content-Security-Policy', res.getHeader('Content-Security-Policy').replace("frame-ancestors 'none'", "frame-ancestors 'self'"));
       if (url.pathname === '/dotlands.html') res.setHeader('Content-Security-Policy', res.getHeader('Content-Security-Policy').replace("frame-ancestors 'none'", "frame-ancestors 'self'"));
       if (req.method !== 'GET') return send(405, { error: 'Method not supported.' });
-      const file = url.pathname === '/' ? 'index.html' : url.pathname.slice(1);
+      const file = url.pathname === '/' ? 'index.html' : url.pathname === '/jazz/' ? 'jazz/index.html' : url.pathname.slice(1);
       if (!allowedFiles.has(file)) return send(404, { error: 'Not found.' });
       if (file === 'scrypt-paper-wallet.html') res.setHeader('Content-Disposition', 'attachment; filename="Doodleverse-Paper-Wallet.html"');
-      return send(200, await readFile(path.join(root, 'public', file), 'utf8'), types[path.extname(file)]);
+      return send(200, await readFile(path.join(root, 'public', file)), types[path.extname(file)] || types['.txt']);
     } catch (e) { return send(e instanceof SyntaxError ? 400 : 500, { error: e instanceof SyntaxError ? 'Invalid JSON.' : 'The local witness could not complete this request.' }); }
   });
   await new Promise((resolve, reject) => { server.once('error', reject); server.listen(port, '127.0.0.1', resolve); }).catch(async e => { await dotlands.idle(); await jazzRadio.close(); await jazzNaming.close(); await nativeWallet.close(); await mozcorp.close?.().catch(() => {}); await shelfIdle.close().catch(() => {}); await vpn.close(); await dvc?.close(); await garden.idle(); await lock.close(); await unlink(lockPath); throw e; });

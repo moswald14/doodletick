@@ -1,6 +1,7 @@
 * text=auto eol=lf
 *.png binary
 *.jpg binary
+*.flac binary
 *.zip binary
 *.gz binary
 # Unified patches require a leading space even on empty context lines.

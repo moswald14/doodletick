@@ -16,7 +16,7 @@ RUN npm ci --prefix pi-relay --omit=dev --ignore-scripts --include=optional --no
     && node pi-relay/check-runtime.mjs && npm cache clean --force
 COPY public/ ./public/
 LABEL io.hass.name="Doodle Tick Keeper" io.hass.description="Private Doodleverse Keeper" \
-      io.hass.type="addon" io.hass.version="0.19.16b" io.hass.arch="${BUILD_ARCH}"
+      io.hass.type="addon" io.hass.version="0.19.17b" io.hass.arch="${BUILD_ARCH}"
 LABEL org.opencontainers.image.source="https://github.com/moswald14/doodletick"
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s CMD node -e "fetch('http://127.0.0.1:8099/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
 CMD ["node", "main.mjs"]

@@ -43,6 +43,7 @@ async function fixture(t, enabled = false) {
     world: { async brief() { calls.world++; return { text: 'Fixture world update.', sourceUrls: [] }; }, close() {} },
     voice: { async synthesize() { calls.voice++; return null; }, status: () => ({ available: true, error: '' }), close() {} }
   } });
+  if (enabled) await keeper.jazzRadio.announcer({ enabled: false });
   t.after(async () => {
     keeper.server.closeAllConnections(); await keeper.close();
     assert.equal(path.dirname(path.resolve(dataDir)), path.resolve(os.tmpdir()));
@@ -87,6 +88,42 @@ async function ingress(t, keeperPort, ingressIP) {
   t.after(async () => { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); });
   return 'http://127.0.0.1:' + server.address().port;
 }
+
+test('new station, like and announcer routes retain request protection and route-specific bounds', async t => {
+  const f = await fixture(t, true), before = await status(f.url);
+  for (const action of ['station', 'like', 'announcer', 'news', 'sax-solo']) await json(await post(f.url, action, {}, { 'X-Keeper-Request': '' }), 403);
+  await json(await post(f.url, 'like', { requestId: randomUUID(), passage: { wallet: 'untrusted' } }), 400);
+  await json(await post(f.url, 'station', { padding: 'x'.repeat(32768) }), 413);
+  await json(await post(f.url, 'settings', { padding: 'x'.repeat(6100) }), 413);
+  assert.equal((await fetch(f.url + root + 'station?url=https://example.invalid')).status, 400);
+  assert.equal((await fetch(f.url + root + 'station', { headers: { Origin: 'https://example.invalid' } })).status, 403);
+  const station = await json(await fetch(f.url + root + 'station'));
+  assert.equal(station.seed, before.seed); assert.deepEqual(station.progressions, []);
+  assert.equal(f.calls.starts, 0); assert.equal((await status(f.url)).learning.likes, 0);
+});
+
+test('full station links, lightweight likes and voice/sax controls operate over real protected HTTP', async t => {
+  const f = await fixture(t, true);
+  const shared = { seed: 717, settings: { ...JAZZ_DEFAULT_SETTINGS, style: 'polka', beatsPerBar: 2, mood: 'uppy', tempo: 71 },
+    progressions: Array.from({ length: 32 }, () => ({ style: 'polka', tonic: 5, weight: 73,
+      chords: Array.from({ length: 8 }, (_, root) => ({ root, quality: 'maj9' })) })) };
+  assert(Buffer.byteLength(JSON.stringify(shared)) > 6000);
+  const recalled = await json(await post(f.url, 'station', shared)); assert.equal(recalled.settings.tempo, 71);
+  const saved = await json(await fetch(f.url + root + 'station')); assert.equal(saved.seed, 717); assert.equal(saved.progressions.length, 32);
+  assert.equal((await status(f.url)).learning.likes, 0);
+  await json(await post(f.url, 'start')); f.advance(.1); const requestId = randomUUID();
+  const [first, retry] = await Promise.all([post(f.url, 'like', { requestId }).then(response => json(response)), post(f.url, 'like', { requestId }).then(response => json(response))]);
+  assert.equal([first, retry].filter(value => value.like.learned).length, 1);
+  assert.equal([first, retry].filter(value => value.like.duplicate).length, 1);
+  assert.equal((await status(f.url)).learning.liked, 1); assert.equal(f.calls.encodes, 0);
+  await json(await post(f.url, 'settings', { sax: true, singer: true, bassStyle: 'cool' }));
+  assert.equal((await json(await post(f.url, 'sax-solo'))).saxQueued, true);
+  const voice = await json(await post(f.url, 'announcer', { enabled: true, news: false, oneLiners: false, volume: 40, signoff: 'Fixture sign-off.' }));
+  assert.equal(voice.announcer.volume, 40); assert.equal(voice.announcer.news, false);
+  await json(await post(f.url, 'voice-test')); await until(() => f.calls.voice > 0);
+  await json(await post(f.url, 'news')); await until(() => f.calls.world > 0);
+  assert.equal((await json(await fetch(f.url + root + 'library'))).count, 0);
+});
 
 test('disabled radio serves its public state and assets without starting audio or exposing station files', async t => {
   const f = await fixture(t), before = await (await fetch(f.url + '/api/status')).json();

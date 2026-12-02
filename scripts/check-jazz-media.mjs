@@ -7,6 +7,8 @@ import { DJRenderer, djMakeBank } from '../keeper/public/jazz-core.mjs';
 import { createJazzMonitor, encodeJazzClip } from '../keeper/jazz-media.mjs';
 import { JazzVoice } from '../keeper/jazz-voice.mjs';
 import { JAZZ_CLIP_MAX_SECONDS } from '../keeper/public/jazz-radio-contract.mjs';
+import { createJazzRadioBank } from '../keeper/jazz-radio-bank.mjs';
+import { DJRenderer as RecordedBand } from '../keeper/public/jazz/jazz-core.mjs';
 
 async function decodeClip(mp3, maxPcmBytes) {
   const child = spawn('ffmpeg', ['-hide_banner','-loglevel','error','-nostdin','-protocol_whitelist','pipe','-f','mp3','-i','pipe:0','-ar','48000','-ac','2','-f','s16le','pipe:1'], {shell:false,windowsHide:true,stdio:['pipe','pipe','ignore']});
@@ -25,6 +27,15 @@ async function decodeClip(mp3, maxPcmBytes) {
   });
 }
 function peakOf(data) { let peak = 0; for (let i = 0; i < data.length; i += 2) peak = Math.max(peak,Math.abs(data.readInt16LE(i))); return peak; }
+
+const recorded = await createJazzRadioBank();
+assert.deepEqual(recorded.recordedParts, ['piano', 'bass', 'drums', 'sax']);
+assert.deepEqual(recorded.fallbackParts, []);
+const recordedBand = new RecordedBand(48000, recorded.bank, { seed: 319, style: 'swing', tempo: 112, swing: 0.64 });
+const recordedLeft = new Float32Array(4800), recordedRight = new Float32Array(4800);
+recordedBand.render(recordedLeft, recordedRight);
+assert(recordedLeft.some(sample => Math.abs(sample) > .002) && recordedLeft.every(Number.isFinite));
+console.log('The shared Jazz engine renders the bundled piano, bass, drums and tenor-sax recordings.');
 
 const bank = djMakeBank(24000), renderer = new DJRenderer(48000, bank, { seed: 319, style: 'swing', tempo: 112, swing: 0.64 });
 const pcm = new Int16Array(48000 * 2 * 2), left = new Float32Array(480), right = new Float32Array(480);
