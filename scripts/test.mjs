@@ -8,7 +8,7 @@ if (process.argv.length !== 2) {
   console.error('Usage: node scripts/test.mjs'); process.exitCode = 1;
 } else {
   const files = [];
-  for (const directory of ['keeper/tests', 'doodletick/tests']) {
+  for (const directory of ['keeper/tests', 'doodletick/tests', 'doodleverse-core/stratum']) {
     const names = (await readdir(path.join(root, directory), { withFileTypes: true }))
       .filter(entry => entry.isFile() && entry.name.endsWith('.test.mjs')).map(entry => entry.name).sort();
     if (!names.length) throw new Error(`No tests found in ${directory}.`);

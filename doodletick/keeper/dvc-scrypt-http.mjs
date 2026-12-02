@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import { parseStrictJSON } from './public/dvc-core.mjs';
+import { SCRYPT_JOB_WAIT } from './dvc-scrypt-node.mjs';
 
 export function createScryptHttpHandler({ bridge, now = Date.now }) {
   let interval = 0, requests = 0, active = 0;
@@ -35,7 +36,14 @@ export function createScryptHttpHandler({ bridge, now = Date.now }) {
       return send(200, url.pathname === '/scrypt/job' ? await bridge.job(value.address) : await bridge.submit(value.id, value.nonce));
     } catch (error) {
       const known = error.code === 'DVC_SCRYPT' || error.code === 'DVC_SCRYPT_INVALID';
-      return send(known ? error.status || 400 : 503, { error: known ? error.message : 'The mining connection is unavailable.' });
+      const status = known ? error.status || 400 : 503;
+      const reply = { error: known ? error.message : 'The mining connection is unavailable.' };
+      const waitReason = error[SCRYPT_JOB_WAIT];
+      if (url.pathname === '/scrypt/job' && status === 503 && known && ['syncing', 'no-peers'].includes(waitReason)) {
+        reply.waitReason = waitReason;
+        reply.retryAfterSeconds = 2;
+      }
+      return send(status, reply);
     } finally { active--; }
   };
 }

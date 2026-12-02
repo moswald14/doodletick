@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { scryptSync } from 'node:crypto';
-import { parseScryptCliArgs, runScryptCli, watchMinerInput } from '../../doodleverse-core/windows/mine-scrypt-cli.mjs';
+import { parseScryptCliArgs, parseStratumEndpoint, runScryptCli, watchMinerInput } from '../../doodleverse-core/windows/mine-scrypt-cli.mjs';
 import { CPU_WORKER_CANDIDATES, mineScryptCpu } from '../../doodleverse-core/windows/scrypt-cpu-round.mjs';
 import { SCRYPT_NETWORKS } from '../dvc-scrypt-protocol.mjs';
 
@@ -10,15 +10,19 @@ const address = 'nN4Sw2htFVUvZRxFEjazTvw849rJBkNxhz';
 const basicArgs = ['--network', 'regtest', '--address', address, '--once'];
 const keeper = 'http://127.0.0.1:4439';
 const options = parseScryptCliArgs([...basicArgs, '--keeper', keeper]);
+const statusOptions = parseScryptCliArgs([...basicArgs, '--keeper', keeper, '--status-lines']);
 const status = { connected: true, network: 'regtest', genesis: SCRYPT_NETWORKS.regtest.genesis };
 const work = { status: 'found', nonce: 15, attempts: 128, elapsedMs: 250, backend: 'webgpu' };
 const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+const pendingWork = (waitReason, retryAfterSeconds = 2) => json({ error: 'Fixture work is unavailable.', waitReason, retryAfterSeconds }, 503);
+const statusLines = messages => messages.filter(line => line.startsWith('DVC_MINER_STATUS '));
 
-function fixture({ fetchRoute, mineRound, cpuRound, signal, cliOptions = options, expectedNonce = work.nonce } = {}) {
+function fixture({ fetchRoute, mineRound, cpuRound, signal, log, now = () => 1000, realWait = false,
+  cliOptions = options, expectedNonce = work.nonce, openIntaglioFeed } = {}) {
   const calls = [], messages = [], waits = [];
   const jobs = [42, 43].map(height => ({
     address, network: 'regtest', id: height.toString(16).repeat(24), height, expires: 5000,
-    header: '2a'.repeat(80), target: '7f' + 'ff'.repeat(31), algorithm: 'scrypt-1024-1-1', rewardAtoms: 5000226000,
+    header: height.toString(16).repeat(80), target: '7f' + 'ff'.repeat(31), algorithm: 'scrypt-1024-1-1', rewardAtoms: 5000226000,
   }));
   let current, jobIndex = 0;
   const fetcher = async (url, request) => {
@@ -60,8 +64,8 @@ function fixture({ fetchRoute, mineRound, cpuRound, signal, cliOptions = options
       assert.equal(params.maxSeconds, 4);
       return work;
     }),
-    now: () => 1000, signal, cpuRound, log: line => messages.push(line),
-    wait: async ms => waits.push(ms),
+    now, signal, cpuRound, openIntaglioFeed, log: line => { messages.push(line); log?.(line); },
+    ...(realWait ? {} : { wait: async ms => waits.push(ms) }),
   });
   return { run, calls, jobs, messages, waits };
 }
@@ -80,6 +84,139 @@ test('CLI requires an explicit network and public address with a canonical local
   }
 });
 
+const stratumArgs = ['--stratum', '10.0.0.199:39474', '--worker', 'fixture-worker'];
+const stratumOptions = parseScryptCliArgs([...basicArgs, ...stratumArgs, '--status-lines', '--intaglio-entropy']);
+const stratumPassword = 'fixture-password-for-pool';
+const stratumJob = {
+  id: 'fixture-job', network: 'regtest', address, header: new Uint8Array(80), target: '7f' + 'ff'.repeat(31),
+  height: 42, rewardAtoms: 5000000000,
+};
+const stratumReceipt = { ...stratumJob, hash: 'ab'.repeat(32), accepted: true };
+
+test('LAN pool options pin the endpoint and exclude the local Keeper and public hosts', () => {
+  assert.deepEqual(parseStratumEndpoint('10.0.0.199:39474'), { host: '10.0.0.199', port: 39474 });
+  assert.equal(stratumOptions.keeper, undefined);
+  for (const endpoint of [undefined, 'localhost:12', '10.0.0.5:012', '10.0.0.5:12\n', '010.0.0.5:12',
+    '10.0.0.5:65536', 'https://10.0.0.5:12', '10.0.0.5:12,example.test', '132.226.48.187:39474']) {
+    assert.throws(() => parseStratumEndpoint(endpoint), /LAN DVC/);
+  }
+  assert.throws(() => parseScryptCliArgs([...basicArgs, ...stratumArgs, '--keeper', keeper]), /either/);
+  assert.throws(() => parseScryptCliArgs([...basicArgs, '--worker', 'foo']), /LAN Stratum/);
+  assert.throws(() => parseScryptCliArgs([...basicArgs, '--stratum', '10.0.0.199:39474', '--worker', 'foo\n']), /worker/);
+  assert.throws(() => parseScryptCliArgs(['--benchmark', ...stratumArgs]), /Benchmark mode/);
+});
+
+test('LAN Stratum uses the same mining round and Intaglio sampler, and skips a stale solution', async () => {
+  const logs = [], samples = [], waits = [], submitted = [];
+  const nextJob = { ...stratumJob, id: 'fresh', height: 43, header: new Uint8Array(80).fill(7) };
+  let openAttempts = 0, mined = 0, closed = 0, stale = false;
+  const receipt = await runScryptCli(stratumOptions, {
+    stratumPassword,
+    fetcher: () => assert.fail('the LAN pool should supply work directly'),
+    openStratum: async args => {
+      assert.equal(args.host, '10.0.0.199');
+      assert.equal(args.port, 39474);
+      assert.equal(args.address, address);
+      assert.equal(args.password, stratumPassword);
+      assert.equal(args.worker, 'fixture-worker');
+      if (openAttempts++ === 0) throw Object.assign(Error('fixture work unavailable'), { code: 'DVC_STRATUM_WAIT' });
+      return {
+        nextWork: async () => stale ? nextJob : stratumJob,
+        isCurrent: job => job !== stratumJob || !stale,
+        submit: async (job, nonce) => {
+          submitted.push([job, nonce]);
+          return { ...stratumReceipt, height: nextJob.height };
+        },
+        close: async () => { closed++; },
+      };
+    },
+    mineRound: async args => {
+      assert.equal(args.header, mined === 0 ? stratumJob.header : nextJob.header);
+      assert.equal(args.target, stratumJob.target);
+      args.onProgress({ phase: 'searching', backend: 'webgpu', attempts: 4, nextNonce: 4 });
+      if (mined++ === 0) stale = true;
+      return { ...work, nextNonce: 128 };
+    },
+    openIntaglioFeed: async () => ({ sample: (header, _target, nonce) => samples.push([header[0], nonce]), close: () => {} }),
+    wait: async ms => waits.push(ms),
+    log: line => logs.push(line),
+  });
+  assert.equal(receipt.height, 43);
+  assert.deepEqual(submitted, [[nextJob, work.nonce]]);
+  assert.deepEqual(waits, [2000]);
+  assert.deepEqual(samples, [[0, 3], [0, 127], [7, 3], [7, 127]]);
+  assert.deepEqual(statusLines(logs), ['DVC_MINER_STATUS waiting-pool', 'DVC_MINER_STATUS mining']);
+  assert.ok(logs.every(line => !line.includes(stratumPassword)));
+  assert.equal(closed, 1);
+});
+
+test('a lost block acknowledgement stops a LAN pool run without replaying the submitted proof', async () => {
+  for (const code of ['DVC_STRATUM_AMBIGUOUS', 'DVC_STRATUM_CONNECTION']) {
+    let opened = 0, posted = 0, closed = 0;
+    const run = runScryptCli({ ...stratumOptions, intaglioEntropy: false }, {
+      stratumPassword,
+      openStratum: async () => {
+        opened++;
+        return {
+          nextWork: async () => stratumJob,
+          isCurrent: () => true,
+          submit: async () => {
+            posted++;
+            throw Object.assign(Error('The pool could not confirm the submission.'), { code });
+          },
+          close: async () => { closed++; },
+        };
+      },
+      mineRound: async () => work,
+      wait: () => assert.fail('never reconnect after an unconfirmed submit'),
+      log: () => {},
+    });
+    await assert.rejects(run, { code: 'DVC_STRATUM_AMBIGUOUS' });
+    assert.deepEqual([opened, posted, closed], [1, 1, 1]);
+  }
+});
+
+test('Stop cancels retrying an unreachable LAN pool immediately', { timeout: 1500 }, async () => {
+  const stop = new AbortController();
+  const firstAttempt = Promise.withResolvers();
+  let attempts = 0;
+  const run = runScryptCli({ ...stratumOptions, intaglioEntropy: false }, {
+    stratumPassword, signal: stop.signal,
+    openStratum: async () => {
+      attempts++;
+      firstAttempt.resolve();
+      throw Object.assign(Error('Connection refused.'), { code: 'DVC_STRATUM_CONNECTION' });
+    },
+    mineRound: () => assert.fail('no work is available during a reconnect wait'),
+    log: () => {},
+  });
+  await firstAttempt.promise;
+  await new Promise(resolve => setImmediate(resolve));
+  stop.abort();
+  await run;
+  assert.equal(attempts, 1);
+});
+
+test('fatal LAN pool errors during recovery stop the run', async () => {
+  for (const code of ['DVC_STRATUM_IDENTITY', 'DVC_STRATUM_AUTH', 'DVC_STRATUM_PROTOCOL', 'DVC_STRATUM_VERIFY_ONLY', 'DVC_STRATUM_CONFIG']) {
+    let attempts = 0;
+    const delays = [];
+    const run = runScryptCli({ ...stratumOptions, intaglioEntropy: false }, {
+      stratumPassword,
+      openStratum: async () => {
+        const errorCode = attempts++ === 0 ? 'DVC_STRATUM_CONNECTION' : code;
+        throw Object.assign(Error('Fixture pool error.'), { code: errorCode });
+      },
+      wait: async delay => delays.push(delay),
+      mineRound: () => assert.fail('failed authentication cannot yield mining work'),
+      log: () => {},
+    });
+    await assert.rejects(run, { code });
+    assert.equal(attempts, 2);
+    assert.deepEqual(delays, [2000]);
+  }
+});
+
 test('CPU workers are explicit, default to one, and have a bounded thread count', () => {
   assert.equal(parseScryptCliArgs(basicArgs).engine, 'gpu');
   assert.equal(parseScryptCliArgs(basicArgs).cpuThreads, undefined);
@@ -95,9 +232,34 @@ test('CPU workers are explicit, default to one, and have a bounded thread count'
   assert.throws(() => parseScryptCliArgs([...basicArgs, '--engine', 'auto']), /gpu, cpu, or hybrid/);
 });
 
+test('explicit Direct3D selection requires unique lowercase adapter IDs and a GPU engine', () => {
+  const ids = ['00000000000000ab', '00000001000000cd'];
+  assert.equal(options.gpuDevices, undefined);
+  assert.deepEqual(parseScryptCliArgs([...basicArgs, '--gpu-devices', ids.join(',')]).gpuDevices, ids);
+  assert.deepEqual(parseScryptCliArgs(['--benchmark', '--engine', 'hybrid', '--gpu-devices', ids[0]]).gpuDevices, [ids[0]]);
+  for (const list of [ids[0] + ',', ids[0].toUpperCase(), `${ids[0]},${ids[0]}`, ` ${ids[0]}`, ids[0] + '\n', '1234']) {
+    assert.throws(() => parseScryptCliArgs(['--benchmark', '--gpu-devices', list]), /unique 16-digit lowercase/);
+  }
+  const maximum = Array.from({ length: 33 }, (_, index) => index.toString(16).padStart(16, '0'));
+  assert.equal(parseScryptCliArgs(['--benchmark', '--gpu-devices', maximum.slice(1).join(',')]).gpuDevices.length, 32);
+  assert.throws(() => parseScryptCliArgs(['--benchmark', '--gpu-devices', maximum.join(',')]), /1 to 32/);
+  assert.throws(() => parseScryptCliArgs(['--benchmark', '--engine', 'cpu', '--gpu-devices', ids[0]]), /gpu or hybrid/);
+});
+
+test('a selected-card benchmark reports Direct3D and requires work from every selected card', async () => {
+  const selected = parseScryptCliArgs(['--benchmark', '--gpu-devices', '0000000000000001,0000000000000002']);
+  const messages = [];
+  const benchmark = { ...work, backend: 'direct3d', gpuDevicesCompleted: 2 };
+  assert.equal(await runScryptCli(selected, { mineRound: async () => benchmark, log: line => messages.push(line) }), benchmark);
+  assert.match(messages[0], /Direct3D \(2 selected GPUs\) benchmark/);
+  await assert.rejects(runScryptCli(selected, {
+    mineRound: async () => ({ ...benchmark, gpuDevicesCompleted: 1 }),
+  }), /ended before every selected/);
+});
+
 test('benchmark performs only bounded GPU work and reports throughput', async () => {
   const log = [];
-  const result = await runScryptCli(parseScryptCliArgs(['--benchmark', '--batch', '256']), {
+  const result = await runScryptCli(parseScryptCliArgs(['--benchmark', '--batch', '256', '--status-lines']), {
     fetcher: () => assert.fail('benchmark must not connect'),
     mineRound: async params => {
       assert.deepEqual(params.header, new Uint8Array(80));
@@ -110,14 +272,36 @@ test('benchmark performs only bounded GPU work and reports throughput', async ()
   });
   assert.equal(result.attempts, 256);
   assert.match(log[0], /512\.00 H\/s/);
+  assert.deepEqual(statusLines(log), []);
 });
 
 test('an accepted receipt binds the result to the job and stops --once after one block', async () => {
   const miner = fixture(), receipt = await miner.run();
   assert.deepEqual(miner.calls.map(call => call.route), ['status', 'check-address', 'job', 'submit']);
   assert.equal(receipt.height, 42);
+  assert.deepEqual(statusLines(miner.messages), []);
   assert.ok(miner.messages.some(line => /512\.00 H\/s/.test(line)));
   assert.match(miner.messages.at(-1), /Accepted block 42 .*Reward 50\.00226000 DVC including 0\.00226000 DVC fees/);
+});
+
+test('the optional Intaglio feed receives only completed GPU nonces and closes after mining', async () => {
+  assert.throws(() => parseScryptCliArgs(['--benchmark', '--intaglio-entropy']), /Benchmark mode/);
+  const events = [], cliOptions = parseScryptCliArgs([...basicArgs, '--keeper', keeper, '--intaglio-entropy']);
+  const miner = fixture({
+    cliOptions,
+    openIntaglioFeed: async () => ({
+      sample: (_header, _target, nonce) => events.push(nonce),
+      close: () => events.push('closed'),
+    }),
+    mineRound: async ({ onProgress }) => {
+      onProgress({ backend: 'webgpu', phase: 'searching', attempts: 0, nextNonce: 0 });
+      onProgress({ backend: 'webgpu', phase: 'searching', attempts: 8, nextNonce: 8 });
+      return { ...work, attempts: 16, nextNonce: 16 };
+    },
+  });
+  assert.equal((await miner.run()).accepted, true);
+  assert.deepEqual(events, [7, 14, 'closed']);
+  assert.equal((await fixture({ openIntaglioFeed: () => assert.fail('the default is opt-out') }).run()).accepted, true);
 });
 
 test('the CPU worker hashes the exact Scrypt header nonce and checks the inclusive Core target', async () => {
@@ -132,9 +316,11 @@ test('the CPU worker hashes the exact Scrypt header nonce and checks the inclusi
   assert.equal(equal.status, 'found');
   assert.equal(equal.nonce, nonce);
   assert.equal(equal.attempts, 1);
-  const exceeded = await mineScryptCpu({ header, target: below, startNonce: nonce });
+  const tried = [];
+  const exceeded = await mineScryptCpu({ header, target: below, startNonce: nonce, onSearchedNonce: nonce => tried.push(nonce) });
   assert.equal(exceeded.status, 'exhausted');
   assert.equal(exceeded.attempts, 1);
+  assert.deepEqual(tried, [nonce]);
   assert.deepEqual(header, Uint8Array.from({ length: 80 }, (_, i) => i));
 });
 
@@ -209,6 +395,146 @@ test('stale submissions wait and use a fresh job, and foreign networks never rec
   const foreign = fixture({ fetchRoute: route => route === 'status' && json({ ...status, genesis: '0'.repeat(64) }) });
   await assert.rejects(foreign.run(), /different Doodleverse network/);
   assert.deepEqual(foreign.calls.map(call => call.route), ['status']);
+});
+
+test('typed job waits back off across both reasons, report transitions once, and revalidate a fresh job', async () => {
+  const reasons = ['syncing', 'syncing', 'no-peers', 'no-peers', 'no-peers'];
+  const miner = fixture({
+    cliOptions: statusOptions,
+    fetchRoute: route => { if (route === 'job' && reasons.length) return pendingWork(reasons.shift()); },
+    mineRound: async ({ header }) => {
+      assert.equal(header[0], 42);
+      assert.deepEqual(miner.calls.slice(-2).map(call => call.route), ['job', 'status']);
+      assert.equal(miner.messages.at(-1).startsWith('Mining Doodleverse'), true);
+      return work;
+    },
+  });
+  assert.equal((await miner.run()).height, 42);
+  assert.deepEqual(miner.calls.map(call => call.route), ['status', 'check-address', ...Array(6).fill('job'), 'status', 'submit']);
+  assert.deepEqual(miner.waits, [2000, 4000, 8000, 10000, 10000]);
+  assert.deepEqual(statusLines(miner.messages), [
+    'DVC_MINER_STATUS waiting-sync', 'DVC_MINER_STATUS waiting-peers', 'DVC_MINER_STATUS mining',
+  ]);
+  assert.equal(miner.messages.filter(line => line.startsWith('Waiting for Keeper')).length, 2);
+});
+
+test('the bounded server hint is a minimum and a completed recovery resets the backoff', async () => {
+  const jobReplies = [pendingWork('syncing', 3), pendingWork('syncing', 1), undefined, pendingWork('no-peers', 1)];
+  let submissions = 0;
+  const miner = fixture({
+    cliOptions: statusOptions,
+    fetchRoute(route) {
+      if (route === 'job') return jobReplies.shift();
+      if (route === 'submit' && ++submissions === 1) return json({ error: 'Stale work' }, 409);
+    },
+  });
+  assert.equal((await miner.run()).height, 43);
+  assert.deepEqual(miner.waits, [3000, 4000, 2000, 2000]);
+  assert.deepEqual(miner.calls.filter(call => call.route === 'submit').map(call => call.body.id), miner.jobs.map(job => job.id));
+  assert.deepEqual(statusLines(miner.messages), [
+    'DVC_MINER_STATUS waiting-sync', 'DVC_MINER_STATUS mining', 'DVC_MINER_STATUS waiting-peers', 'DVC_MINER_STATUS mining',
+  ]);
+});
+
+test('Stop cancels a real readiness delay and prevents any follow-up request or hashing', { timeout: 1500 }, async () => {
+  const controller = new AbortController();
+  const waiting = Promise.withResolvers();
+  const miner = fixture({
+    cliOptions: statusOptions, signal: controller.signal, realWait: true,
+    fetchRoute: route => { if (route === 'job') return pendingWork('no-peers', 10); },
+    mineRound: () => assert.fail('hashed while waiting for peers'),
+    log: line => { if (line === 'DVC_MINER_STATUS waiting-peers') waiting.resolve(); },
+  });
+  const run = miner.run();
+  await waiting.promise;
+  assert.deepEqual(miner.calls.map(call => call.route), ['status', 'check-address', 'job']);
+  controller.abort();
+  await run;
+  assert.deepEqual(miner.calls.map(call => call.route), ['status', 'check-address', 'job']);
+  assert.deepEqual(statusLines(miner.messages), ['DVC_MINER_STATUS waiting-peers']);
+});
+
+test('recovery refuses a wrong Keeper genesis before announcing mining or searching', async () => {
+  let jobs = 0, statuses = 0;
+  const miner = fixture({
+    cliOptions: statusOptions,
+    fetchRoute(route) {
+      if (route === 'job' && ++jobs === 1) return pendingWork('syncing');
+      if (route === 'status' && ++statuses === 2) return json({ ...status, genesis: '0'.repeat(64) });
+    },
+    mineRound: () => assert.fail('hashed work from a different network'),
+  });
+  await assert.rejects(miner.run(), /different Doodleverse network/);
+  assert.deepEqual(miner.calls.map(call => call.route), ['status', 'check-address', 'job', 'job', 'status']);
+  assert.deepEqual(statusLines(miner.messages), ['DVC_MINER_STATUS waiting-sync']);
+});
+
+test('a job that expires during Keeper identity revalidation is discarded before mining resumes', async () => {
+  let jobs = 0, statuses = 0, clock = 1000;
+  const miner = fixture({
+    cliOptions: statusOptions,
+    now: () => clock,
+    fetchRoute(route) {
+      if (route === 'job' && ++jobs === 1) return pendingWork('syncing');
+      if (route === 'status' && ++statuses === 2) clock = 5000;
+    },
+    mineRound: async ({ header, maxSeconds }) => {
+      assert.equal(header[0], 43);
+      assert.equal(maxSeconds, 4);
+      return work;
+    },
+  });
+  miner.jobs[1].expires = 9000;
+  assert.equal((await miner.run()).height, 43);
+  assert.deepEqual(miner.calls.map(call => call.route), ['status', 'check-address', 'job', 'job', 'status', 'job', 'status', 'submit']);
+  assert.deepEqual(statusLines(miner.messages), ['DVC_MINER_STATUS waiting-sync', 'DVC_MINER_STATUS mining']);
+});
+
+test('only recognized job 503 replies with a bounded numeric integer delay can enter readiness waiting', async () => {
+  const typed = { error: 'Keeper declined the job.', waitReason: 'syncing', retryAfterSeconds: 2 };
+  for (const [body, code] of [
+    [{ error: typed.error }, 503], [{ ...typed, waitReason: 'unknown' }, 503], [{ ...typed, waitReason: ['syncing'] }, 503],
+    ...[undefined, '2', null, 1.5, 0, 11].map(retryAfterSeconds => [{ ...typed, retryAfterSeconds }, 503]),
+    [{ ...typed, error: undefined }, 503], [typed, 502],
+  ]) {
+    let jobs = 0;
+    const miner = fixture({
+      cliOptions: statusOptions,
+      fetchRoute: route => { if (route === 'job' && ++jobs === 1) return json(body, code); },
+      mineRound: () => assert.fail('hashed after an invalid readiness reply'),
+    });
+    await assert.rejects(miner.run(), /Keeper declined the job|Keeper refused the mining request/);
+    assert.deepEqual(miner.calls.map(call => call.route), ['status', 'check-address', 'job']);
+    assert.deepEqual(miner.waits, []);
+    assert.deepEqual(statusLines(miner.messages), []);
+  }
+});
+
+test('readiness metadata on unrelated routes never retries, even after hashing a candidate', async () => {
+  for (const failingRoute of ['status', 'check-address', 'submit']) {
+    const miner = fixture({ cliOptions: statusOptions, fetchRoute: route => {
+      if (route === failingRoute) return pendingWork('syncing');
+    } });
+    await assert.rejects(miner.run(), /Fixture work is unavailable/);
+    const routes = ['status', 'check-address', 'job', 'submit'];
+    assert.deepEqual(miner.calls.map(call => call.route), routes.slice(0, routes.indexOf(failingRoute) + 1));
+    assert.deepEqual(miner.waits, []);
+    assert.deepEqual(statusLines(miner.messages), failingRoute === 'submit' ? ['DVC_MINER_STATUS mining'] : []);
+  }
+});
+
+test('a confirmed 429 waits for fresh work, while a lost submission reply ends the session without replay', async () => {
+  let submissions = 0;
+  const busy = fixture({ fetchRoute: route => {
+    if (route === 'submit' && ++submissions === 1) return json({ error: 'Busy' }, 429);
+  } });
+  assert.equal((await busy.run()).height, 43);
+  assert.deepEqual(busy.waits, [2000]);
+  assert.deepEqual(busy.calls.filter(call => call.route === 'submit').map(call => call.body.id), busy.jobs.map(job => job.id));
+  const lost = fixture({ fetchRoute: route => { if (route === 'submit') throw TypeError('Connection lost'); } });
+  await assert.rejects(lost.run(), /did not confirm the block submission/);
+  assert.deepEqual(lost.calls.map(call => call.route), ['status', 'check-address', 'job', 'submit']);
+  assert.deepEqual(lost.waits, []);
 });
 
 test('cancellation before submission prevents posting a block', async () => {

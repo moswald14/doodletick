@@ -1,20 +1,31 @@
 # Doodleverse GPU Miner for Windows
 
-1. Download and run **Doodleverse-Miner-0.19.12b-win-x64-setup.exe** from the [official GitHub release](https://github.com/moswald14/doodletick/releases/tag/windows-0.19.12b). Open **Doodleverse Miner** from Start. For portable use, extract the entire ZIP and open **Doodleverse-Miner.exe** in that folder.
-2. Select **Choose Keeper…** and choose **Start-Doodleverse.cmd** in your existing Windows Keeper folder. The miner remembers the folder. When the default local Keeper on port **4329** is down, the miner starts it in the background and waits for it to connect.
+1. Run the Windows setup executable and open **Doodleverse Miner** from Start. For portable use, extract the entire ZIP and open **Doodleverse-Miner.exe** in that folder. Published builds are available on [GitHub Releases](https://github.com/moswald14/doodletick/releases).
+2. Extract **Doodleverse-Windows-GPU-Miner-0.19.14b.zip** for the matching Windows Keeper. Select **Choose Keeper…** and choose **Start-Doodleverse.cmd** in that folder. The miner remembers the folder. When the default local Keeper on port **4329** is down, the miner starts it in the background and waits for it to connect.
 3. Paste your public DVC payout address, choose a saved one in **Wallet Manager**, or click **Open wallet backup** and choose your encrypted native DVC wallet JSON. The app checks the backup’s public address, network and public key, then fills in the payout address and network.
 4. Check the network and address. Leave **Keeper port** at **4329** for a default portable Keeper, or enter the port of your running local Keeper.
-5. Choose **GPU**, **CPU only**, or **GPU + CPU**, then select **MINE NOW**. The output shows the hash rates, block confirmations from Keeper and any errors. Select **Stop** to finish the run.
+5. Choose **GPU**, **CPU only**, or **GPU + CPU**. In a GPU mode, open **GPU cards** and check every card you want to mine with together. **Automatic** uses the system-selected GPU. Select **MINE NOW** to start and **Stop** to finish.
 
-**Check hardware** runs the selected engine offline for up to 30 seconds. GPU memory settings span 16 to 256 MiB of Scrypt work space. In **GPU + CPU** mode, the GPU and up to eight CPU workers test separate sections of the same block's nonce range. Both engines use DVC’s Scrypt 1024/1/1 proof. Select **Stop after one accepted block** for a single-block run.
+When Keeper is still syncing or has no peers, the miner shows **Waiting**. It starts hashing once Keeper can issue fresh work. **Stop** also cancels a waiting run. Open the miner and select **MINE NOW** when you want to start a new run after closing the app.
+
+**Check hardware** runs the selected engines and cards offline for up to 30 seconds. GPU memory settings span 16 to 256 MiB of Scrypt working memory per card. Each GPU searches a separate range of nonces. **GPU + CPU** gives its CPU workers a separate range as well. Every engine uses DVC’s Scrypt 1024/1/1 proof. Select **Stop after one accepted block** for a single-block run.
 
 Keeper can continue syncing after you close the miner. Run **Stop-Doodleverse.cmd** in your Keeper folder to stop it. A Keeper that was started separately on a different port can still be used by entering its port in the miner.
+The updated Windows Keeper uses the Oracle public peer by default and refreshes its published addresses from the [Doodleverse peer directory](https://moswald14.github.io/doodletick/network.json).
 
-**GPU activity** opens a small floating window. It shows live 3D and Compute engine use from Windows and the miner’s dedicated video memory when the driver reports it. The graph follows the miner process during a run. Clear **Miner only while running** to see other apps' activity alongside it.
+**GPU activity** opens a small floating window. It shows live 3D and Compute engine use from Windows and the miner’s dedicated video memory when the driver reports it. The graph includes the miner and its GPU workers during a run. Clear **Miner only while running** to see other apps' activity alongside it.
+
+Select **Share art seeds with Intaglio** before **MINE NOW** to use a sampled rejected proof in Intaglio Studio on the same PC. In Intaglio’s Photo Dither tool, choose the miner source while the run is active. The local link opens only for the selected mining run. The samples are for procedural art.
+
+For a Doodleverse Solo Pool on your own LAN, choose **Work source → LAN Stratum pool**. Enter the pool’s private IPv4 address and TCP port, worker name and dedicated password. The miner checks the pool’s network and coinbase payout against the address you entered before searching. In this mode the Pi can build jobs while your Windows GPU computes proofs. Wallet balances and wallet tools still use local Keeper.
+
+If the pool restarts during a mining run, the miner waits until the same pool is ready, checks the payout again, and resumes with fresh work. The Intaglio link stays open during the wait. Use **Stop** to cancel the run at any time.
+
+Choose **Save as default** to restore your work source, payout, hardware, and Intaglio choice each time the miner opens. Windows protects the saved pool password for your account. **Load default** restores the saved settings during the current session. If Windows cannot open the saved password, enter it again. Every run starts with **MINE NOW**.
 
 ## Updates
 
-The miner checks its official GitHub releases at startup. Use **Check for updates** for an immediate check. When setup is available, choose whether to download it. The miner checks its size and SHA-256 against GitHub before opening setup. Finish any mining run before updating. Setup provides a current-user install and an entry under **Settings → Apps → Installed apps**.
+The miner checks its official GitHub releases at startup. Use **Check for updates** for an immediate check. When setup is available, choose whether to download it. The miner checks its size and SHA-256 against GitHub before opening setup. Finish any mining run before updating. Setup provides a current-user install and an entry under **Settings → Apps → Installed apps**. Update the Windows Keeper separately by extracting the matching Keeper ZIP and choosing its launcher.
 
 ## Wallet tools
 
@@ -36,12 +47,13 @@ See the [wallet format reference for Android and iPhone](MOBILE-WALLETS.md) for 
 
 ## Build from source
 
-Build on Windows with the .NET Framework compiler. Download the Microsoft WebView2 SDK package listed in `WebView2-Sdk.lock.json`, then run these commands from the repository root. The Deno input folder contains the pinned Windows x64 `deno.exe` and `Deno-LICENSE.md` from the Deno 2.9.8 release.
+Build on Windows with the .NET Framework compiler, a Visual Studio C++ toolchain and the Windows SDK. Download the Microsoft WebView2 SDK package listed in `WebView2-Sdk.lock.json`, then run these commands from the repository root. The Deno input folder contains the pinned Windows x64 `deno.exe` and `Deno-LICENSE.md` from the Deno 2.9.8 release.
 
 ```powershell
+.\doodleverse-core\windows\Build-Native-Gpu.ps1 -Output .\dist\desktop\Doodleverse-Gpu.exe
 .\doodleverse-core\windows\Build-Miner-Gui.ps1 -Test -WebView2Package $webView2Package -Output .\dist\desktop\Doodleverse-Miner.exe
-python .\doodleverse-core\windows\package-desktop-miner.py --version 0.19.12b --build .\dist\desktop --deno-input $denoInput --output .\dist\windows-0.19.12b
-.\doodleverse-core\windows\installer\Build-Installer.ps1 -Version 0.19.12b -Package .\dist\windows-0.19.12b\Doodleverse-Miner-0.19.12b-win-x64.zip -Output .\dist\windows-0.19.12b\Doodleverse-Miner-0.19.12b-win-x64-setup.exe
+python .\doodleverse-core\windows\package-desktop-miner.py --version 0.19.15b --build .\dist\desktop --deno-input $denoInput --output .\dist\windows-0.19.15b
+.\doodleverse-core\windows\installer\Build-Installer.ps1 -Version 0.19.15b -Package .\dist\windows-0.19.15b\Doodleverse-Miner-0.19.15b-win-x64.zip -Output .\dist\windows-0.19.15b\Doodleverse-Miner-0.19.15b-win-x64-setup.exe
 ```
 
 The optional `-Test` checks Keeper startup, the embedded icon, public balance lookups, address import and export, the wallet catalog, GPU counters, the miner process, and update verification with disposable fixtures. Keep the portable bundle’s relative paths intact. See the [command-line guide](COMMAND-LINE.md).

@@ -30,6 +30,7 @@ def package(args):
         raise ValueError('The version must match the Windows miner source.')
     roots = {
         'Doodleverse-Miner.exe': args.build / 'Doodleverse-Miner.exe',
+        'Doodleverse-Gpu.exe': args.build / 'Doodleverse-Gpu.exe',
         'Mine-Doodleverse.cmd': WINDOWS / 'Mine-Doodleverse.cmd',
         'README.md': WINDOWS / 'DESKTOP-MINER.md',
         'COMMAND-LINE.md': WINDOWS / 'COMMAND-LINE.md',
@@ -52,13 +53,14 @@ def package(args):
                  'recipient-crypto-notices.txt', 'dvc-core.mjs', 'logo.svg'):
         roots[f'keeper/public/{name}'] = REPOSITORY / 'keeper/public' / name
     source_files = (
-        'Build-Miner-Gui.ps1', 'WebView2-Sdk.ps1', 'WebView2-Sdk.lock.json', Path(__file__).name,
-        'DesktopMinerInput.cs', 'DesktopMinerWindow.cs', 'DesktopMinerTests.cs',
-        'DesktopGpuActivity.cs', 'DesktopWalletCatalog.cs', 'DesktopWalletWindow.cs',
+        'Build-Miner-Gui.ps1', 'Build-Native-Gpu.ps1', 'WebView2-Sdk.ps1', 'WebView2-Sdk.lock.json', Path(__file__).name,
+        'DesktopMinerInput.cs', 'DesktopMinerWindow.cs', 'DesktopMiningDefaults.cs', 'DesktopMinerTests.cs',
+        'DesktopGpuActivity.cs', 'DesktopGpuPicker.cs', 'DesktopWalletCatalog.cs', 'DesktopWalletWindow.cs',
         'DesktopWalletBalance.cs', 'DesktopDvcWallet.cs', 'DesktopDvcWalletTests.cs', 'DesktopMinerUpdates.cs',
         'DesktopKeeperStartup.cs', 'DesktopKeeperStartupTests.cs',
-        'DesktopMinerUpdateTests.cs', 'Doodleverse-Miner.ico', 'mine-scrypt-cli.mjs',
-        'scrypt-cpu-round.mjs', 'scrypt-cpu-worker.mjs',
+        'DesktopMinerUpdateTests.cs', 'Doodleverse-Miner.ico', 'mine-scrypt-cli.mjs', 'intaglio-feed.mjs',
+        'dvc-stratum-client.mjs', 'launch-dvc-stratum.mjs',
+        'desktop-gpu-round.mjs', 'NativeGpu.cpp', 'NativeScrypt.hlsl', 'scrypt-cpu-round.mjs', 'scrypt-cpu-worker.mjs',
     )
     roots.update({f'doodleverse-core/windows/{name}': WINDOWS / name for name in source_files})
     crypto_sources = (
@@ -118,7 +120,7 @@ def package(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--version', required=True)
-    parser.add_argument('--build', type=Path, required=True, help='Directory produced by Build-Miner-Gui.ps1')
+    parser.add_argument('--build', type=Path, required=True, help='Directory containing the checked GUI and GPU helper builds')
     parser.add_argument('--deno-input', type=Path, required=True, help='Directory with the pinned Deno executable and license')
     parser.add_argument('--output', type=Path, required=True, help='New package output directory')
     args = parser.parse_args()

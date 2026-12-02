@@ -180,11 +180,15 @@ test('address checks run without Core and mining distinguishes invalid addresses
 
   const { rpc } = fixture();
   let templateRequests = 0;
+  let bootstrap = false;
   const bridge = createScryptBridge({ network: 'main', rpc: async (method, params) => {
-    if (method === 'getblockchaininfo') return { chain: 'main', blocks: 8, initialblockdownload: true };
+    if (method === 'getblockchaininfo') return { chain: 'main', blocks: bootstrap ? 0 : 8, initialblockdownload: true };
     if (method === 'getblockhash') return SCRYPT_NETWORKS.main.genesis;
     if (method === 'getblocktemplate') {
       templateRequests++;
+      if (bootstrap) return { ...base(), height: 1, previousblockhash: SCRYPT_NETWORKS.main.genesis,
+        coinbasevalue: 100005000000000,
+        dvcfoundation: { required: true, value: 100000000000000, scriptPubKey: SCRYPT_NETWORKS.main.founder } };
       throw Object.assign(new Error('Core detail'), { rpcCode: -10 });
     }
     return rpc(method, params);
@@ -194,6 +198,10 @@ test('address checks run without Core and mining distinguishes invalid addresses
   assert.equal(templateRequests, 0);
   await assert.rejects(bridge.job(mainAddress), error => error.status === 503 && /syncing.*recent block/.test(error.message));
   assert.equal(templateRequests, 1);
+  bootstrap = true;
+  assert.equal((await bridge.status()).syncing, true);
+  assert.equal((await bridge.job(mainAddress)).height, 1);
+  assert.equal(templateRequests, 2);
 });
 
 test('RPC authenticates only to explicit loopback and exposes no wallet or arbitrary methods', async t => {
@@ -232,6 +240,58 @@ test('HTTP serves read-only mempool data and protects mining requests', async t 
   const checked = await post(JSON.stringify({ address }), { 'X-Keeper-Request': '1' }, 'check-address');
   assert.equal(checked.status, 200);
   assert.deepEqual(await checked.json(), { network: 'regtest' });
+});
+
+test('HTTP exposes bounded waits only for the two Core refusals of new templates', async t => {
+  const temp = await mkdtemp(path.join(os.tmpdir(), 'dvc-rpc-template-'));
+  t.after(() => rm(temp, { recursive: true, force: true }));
+  const cookieFile = path.join(temp, '.cookie');
+  await writeFile(cookieFile, '__cookie__:' + 'c'.repeat(64));
+  const { rpc: fixtureRpc } = fixture();
+  let refusal;
+  const rpc = createCoreRpc({ url: 'http://127.0.0.1:18473/', cookieFile, fetcher: async (_url, options) => {
+    const { method, params } = JSON.parse(options.body);
+    if (method === refusal?.method) return Response.json({ id: 1, result: null,
+      error: { code: refusal.code, message: 'private internal detail', waitReason: 'no-peers', retryAfterSeconds: 99 } }, { status: 500 });
+    return Response.json({ id: 1, result: await fixtureRpc(method, params), error: null });
+  } });
+  const handler = createScryptHttpHandler({ bridge: createScryptBridge({ rpc, maxJobs: 1 }) });
+  const server = http.createServer((req, res) => void handler(req, res, new URL(req.url, 'http://localhost')));
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const url = 'http://127.0.0.1:' + server.address().port;
+  const read = async (route, body) => {
+    const response = await fetch(url + '/scrypt/' + route, body ? { method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Keeper-Request': '1' }, body: JSON.stringify(body) } : undefined);
+    return { status: response.status, body: await response.json() };
+  };
+  const genericError = { status: 400, body: { error: 'The Doodleverse node could not accept this request.' } };
+  for (const [code, waitReason, error] of [
+    [-10, 'syncing', 'The node is syncing and cannot issue mining work until it has a recent block.'],
+    [-9, 'no-peers', 'Connect to a Doodleverse peer before mining.'],
+  ]) {
+    refusal = { method: 'getblocktemplate', code };
+    assert.deepEqual(await read('job', { address }), { status: 503, body: { error, waitReason, retryAfterSeconds: 2 } });
+  }
+  refusal = { method: 'getblocktemplate', code: -11 };
+  assert.deepEqual(await read('job', { address }), genericError);
+  refusal = { method: 'getblocktemplate', code: '-10' };
+  assert.deepEqual(await read('job', { address }), { status: 503,
+    body: { error: 'Doodleverse Core is unavailable. Check its local connection and cookie settings.' } });
+  refusal = { method: 'getblockchaininfo', code: -10 };
+  assert.deepEqual(await read('job', { address }), genericError);
+  assert.deepEqual(await read('status'), genericError);
+  assert.deepEqual(await read('mempool'), genericError);
+  refusal = undefined;
+  const { status, body: job } = await read('job', { address });
+  assert.equal(status, 200);
+  assert.equal(Object.hasOwn(job, 'waitReason'), false);
+  const nonce = nonceFor(Buffer.from(job.header, 'hex'), job.target);
+  refusal = { method: 'submitblock', code: -9 };
+  assert.deepEqual(await read('submit', { id: job.id, nonce }), genericError);
+  const retry = await read('submit', { id: job.id, nonce });
+  assert.equal(retry.status, 409);
+  assert.deepEqual(Object.keys(retry.body), ['error']);
 });
 
 test('Core errors preserve numeric retry codes without disclosing raw RPC messages', async t => {
