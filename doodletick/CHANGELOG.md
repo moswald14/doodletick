@@ -1,3 +1,8 @@
+# 0.19.18b — Doodle Jazz publication
+
+- Deliver the Pi Jazz room from 0.19.17b through Home Assistant.
+- Validate the exact checked images when GitHub's commit listing is delayed.
+
 # 0.19.17b — Doodle Jazz for the Pi
 
 - Open the current Jazz room from the Keeper sidebar, with twelve genres, independent player styles and named stations.

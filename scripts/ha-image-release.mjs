@@ -41,8 +41,15 @@ export async function requireWorkflowChecks(context, github) {
   const checks = [];
   for (const workflow of workflows) {
     const query = new URLSearchParams({ head_sha: context.sha, event: 'push', per_page: '100' });
-    const result = await github('/repos/' + context.repository + '/actions/workflows/' + workflow + '/runs?' + query);
-    checks.push({ workflow, id: successfulWorkflowRun(result.workflow_runs, context, workflow) });
+    const endpoint = '/repos/' + context.repository + '/actions/workflows/' + workflow + '/runs';
+    const result = await github(endpoint + '?' + query);
+    let runs = result.workflow_runs;
+    // GitHub can list completed runs before its commit-filtered index finds them.
+    // The recent list goes through the same exact-SHA, repo, branch and status checks.
+    if (Array.isArray(runs) && runs.length === 0) {
+      runs = (await github(endpoint + '?per_page=100')).workflow_runs;
+    }
+    checks.push({ workflow, id: successfulWorkflowRun(runs, context, workflow) });
   }
   return checks;
 }

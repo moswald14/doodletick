@@ -1,3 +1,7 @@
+## 0.19.18b — Doodle Jazz publication
+
+This release ships the updated Pi Jazz room with the same verified builds even when GitHub's commit-filtered check results are delayed.
+
 ## 0.19.17b — Doodle Jazz for the Pi
 
 - The Jazz room shares the website player’s artwork and controls. Pick from twelve genres, set each player’s style, cue the tenor sax, or recall a named station.
