@@ -23,9 +23,9 @@ unused output file.
 
 ```powershell
 .\doodleverse-core\windows\installer\Build-Installer.ps1 `
-    -Package .\dist\windows\Doodleverse-Miner-0.19.12b-win-x64.zip `
-    -Version 0.19.12b `
-    -Output .\dist\windows\Doodleverse-Miner-0.19.12b-win-x64-setup.exe `
+    -Package .\dist\windows\Doodleverse-Miner-0.19.14b-win-x64.zip `
+    -Version 0.19.14b `
+    -Output .\dist\windows\Doodleverse-Miner-0.19.14b-win-x64-setup.exe `
     -Test
 ```
 

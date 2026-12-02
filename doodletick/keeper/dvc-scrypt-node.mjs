@@ -4,6 +4,8 @@ import { randomBytes } from 'node:crypto';
 import { SCRYPT_NETWORKS, addressScript, createScryptWork, solveScryptCandidate } from './dvc-scrypt-protocol.mjs';
 
 const failure = (message, status = 503) => Object.assign(new Error(message), { code: 'DVC_SCRYPT', status });
+export const SCRYPT_JOB_WAIT = Symbol('scrypt-job-wait');
+const jobWait = (message, reason) => Object.assign(failure(message), { [SCRYPT_JOB_WAIT]: reason });
 const methods = new Set(['getblockchaininfo', 'getnetworkinfo', 'getblockhash', 'getblocktemplate', 'getmempoolinfo', 'getbestblockhash', 'getblockheader', 'submitblock', 'getblock', 'gettxout', 'getrawtransaction', 'sendrawtransaction']);
 export function createCoreRpc({ url, cookieFile, fetcher = fetch }) {
   const endpoint = new URL(url);
@@ -83,8 +85,8 @@ export function createScryptBridge({ rpc, network = 'regtest', now = Date.now, m
       try {
         template = await rpc('getblocktemplate', [{ rules: ['segwit'] }]);
       } catch (error) {
-        if (error.rpcCode === -10) throw failure('The node is syncing and cannot issue mining work until it has a recent block.');
-        if (error.rpcCode === -9) throw failure('Connect to a Doodleverse peer before mining.');
+        if (error.rpcCode === -10) throw jobWait('The node is syncing and cannot issue mining work until it has a recent block.', 'syncing');
+        if (error.rpcCode === -9) throw jobWait('Connect to a Doodleverse peer before mining.', 'no-peers');
         throw error;
       }
       const work = createScryptWork(template, address, network), id = randomBytes(24).toString('hex'), expires = now() + 120000;

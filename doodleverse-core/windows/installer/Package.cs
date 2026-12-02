@@ -153,7 +153,9 @@ namespace DoodleverseMinerSetup
                     throw new InvalidDataException("The package inventory contains an invalid checksum or duplicate path.");
                 files.Add(file.Key, hash);
             }
-            if (!RequiredFiles.All(files.ContainsKey) || files.ContainsKey(ReceiptFile) ||
+            bool missingGpuWorker = CompareReleases(release, "0.19.13b") >= 0 &&
+                (!files.ContainsKey("Doodleverse-Gpu.exe") || !files.ContainsKey("doodleverse-core/windows/desktop-gpu-round.mjs"));
+            if (!RequiredFiles.All(files.ContainsKey) || missingGpuWorker || files.ContainsKey(ReceiptFile) ||
                 files.ContainsKey(InstallMarker) || files.ContainsKey(UninstallerFile))
                 throw new InvalidDataException("The desktop miner package inventory is incomplete or reserved.");
             using (var receipt = new MemoryStream(bytes)) files.Add(ReceiptFile, Hash(receipt));

@@ -72,6 +72,7 @@ def core_payload(archive_path, manifest_path, expected_archive_hash, chain, patc
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--version', required=True)
+    parser.add_argument('--bundle-version', help='Separate Windows bundle version for Windows-only releases')
     parser.add_argument('--core-package', type=Path, required=True)
     parser.add_argument('--core-manifest', type=Path, required=True)
     parser.add_argument('--core-sha256', required=True, help='Verified inner native ZIP SHA-256')
@@ -82,6 +83,9 @@ def main():
     args = parser.parse_args()
     release = json.loads((ROOT / 'keeper/package.json').read_text())['release']
     require(release == args.version and re.fullmatch('[0-9][0-9A-Za-z.-]*', release), 'Unexpected package version.')
+    require(args.bundle_version is None or re.fullmatch('[0-9]{1,4}(?:\\.[0-9]{1,4}){1,2}b?', args.bundle_version),
+            'Use a numbered Windows bundle version.')
+    bundle_version = args.bundle_version if args.bundle_version is not None else release
     head = subprocess.check_output(['git', '-C', str(ROOT), 'rev-parse', 'HEAD'], text=True).strip()
     require(re.fullmatch('[0-9a-f]{40}', head), 'Cannot identify the source commit.')
     dirty = bool(subprocess.check_output(['git', '-C', str(ROOT), 'status', '--porcelain'], text=True).strip())
@@ -125,10 +129,11 @@ def main():
     files['LICENSE'] = source['LICENSE']
     files['THIRD_PARTY_NOTICES.md'] = source['THIRD_PARTY_NOTICES.md']
     files['miner-settings.json'] = (json.dumps({'network': 'main' if chain['mainnet_ready'] else 'regtest', 'peers': []}, indent=2) + '\n').encode()
-    label = release + ('-working-test' if args.allow_working_tree else '')
+    label = bundle_version + ('-working-test' if args.allow_working_tree else '')
     manifest = {
         'schema': 1, 'product': 'Doodleverse Windows GPU miner', 'platform': 'win-x64', 'release': label,
-        'sourceCommit': head, 'unreleasedWorkingTree': args.allow_working_tree, 'nativeUpstreamCommit': native_manifest['upstreamCommit'],
+        'keeperRelease': release, 'sourceCommit': head, 'unreleasedWorkingTree': args.allow_working_tree,
+        'nativeUpstreamCommit': native_manifest['upstreamCommit'],
         'nativePatchSha256': patch_hash, 'nodeVersion': runtime['version'], 'nativeZipSha256': args.core_sha256,
         'mainnetEnabled': chain['mainnet_ready'], 'gpuEngine': 'Scrypt 1024/1/1 in browser WebGPU; no CPU search fallback',
         'filesSha256': {name: digest(content) for name, content in sorted(files.items()) if name != 'miner-settings.json'}

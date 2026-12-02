@@ -267,6 +267,7 @@ namespace DoodleverseMiner
     {
         internal static readonly int[] Batches = { 128, 256, 512, 1024, 2048 };
         internal const int MaxCpuThreads = 8;
+        internal const int MaxGpuCards = 32;
 
         internal static string KeeperUrl(int port)
         {
@@ -275,7 +276,8 @@ namespace DoodleverseMiner
         }
 
         internal static ProcessStartInfo Create(string bundleDirectory, Network network, string address,
-            int port, int batch, bool benchmark, bool once, MiningEngine engine = MiningEngine.Gpu, int cpuThreads = 1)
+            int port, int batch, bool benchmark, bool once, MiningEngine engine = MiningEngine.Gpu, int cpuThreads = 1,
+            IEnumerable<string> gpuCardIds = null)
         {
             if (!Enum.IsDefined(typeof(MiningEngine), engine)) throw new InvalidDataException("Choose a mining engine.");
             if (engine != MiningEngine.Cpu && Array.IndexOf(Batches, batch) < 0)
@@ -300,18 +302,39 @@ namespace DoodleverseMiner
                 if (!File.Exists(worker)) throw new InvalidDataException("Extract the complete miner ZIP to use CPU workers.");
                 arguments.Add("\"--allow-read=" + worker + "\"");
             }
-            // Both script paths are fixed within the bundle. Other arguments are validated above.
+            var devices = new List<string>();
+            if (engine != MiningEngine.Cpu && gpuCardIds != null)
+            {
+                var seen = new HashSet<string>(StringComparer.Ordinal);
+                foreach (string id in gpuCardIds)
+                {
+                    if (!GpuDiscovery.IsCardId(id)) throw new InvalidDataException("Choose a valid GPU card in the picker.");
+                    if (seen.Add(id)) devices.Add(id);
+                }
+            }
+            if (devices.Count > 0)
+            {
+                if (devices.Count > MaxGpuCards) throw new InvalidDataException("Choose up to " + MaxGpuCards + " GPU cards.");
+                if (!File.Exists(Path.Combine(directory, GpuDiscovery.HelperName)))
+                    throw new InvalidDataException("Extract the complete miner package to use selected GPU cards.");
+                // Deno resolves this path against the fixed working directory below.
+                // The explicit relative path also keeps commas in the bundle path out of its allowlist.
+                arguments.Add("--allow-run=./" + GpuDiscovery.HelperName);
+            }
+            // Script paths are fixed within the bundle. Other arguments are validated above.
             arguments.Add("\"" + script + "\"");
             arguments.Add("--stop-on-stdin");
             arguments.AddRange(new[] { "--engine", engine.ToString().ToLowerInvariant() });
             if (engine != MiningEngine.Cpu)
                 arguments.AddRange(new[] { "--batch", batch.ToString(CultureInfo.InvariantCulture) });
+            if (devices.Count > 0)
+                arguments.AddRange(new[] { "--gpu-devices", String.Join(",", devices) });
             if (engine != MiningEngine.Gpu)
                 arguments.AddRange(new[] { "--cpu-threads", cpuThreads.ToString(CultureInfo.InvariantCulture) });
             if (benchmark) arguments.Add("--benchmark");
             else
             {
-                arguments.AddRange(new[] { "--network", network.Id, "--address", address,
+                arguments.AddRange(new[] { "--status-lines", "--network", network.Id, "--address", address,
                     "--keeper", keeperUrl });
                 if (once) arguments.Add("--once");
             }
