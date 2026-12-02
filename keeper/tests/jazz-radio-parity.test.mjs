@@ -103,7 +103,7 @@ test('station recall preserves exact seed and weighted progressions without impo
   const f = await fixture(t), radio = f.radio(); await radio.start(); f.advance(.1); await radio.like({ requestId: randomUUID() });
   const memoryPath = path.join(f.dataDir, 'jazz-learning', 'memory.json'), before = await readFile(memoryPath, 'utf8');
   const input = { seed: 0xdecafbad, settings: { ...JAZZ_DEFAULT_SETTINGS, style: 'manouche', mood: 'uppy', tempo: 71,
-    pianoStyle: 'polka', bassStyle: 'bossa', beatPattern: 'secondline', beatsPerBar: 5, keyRoot: 5, singer: true,
+    pianoStyle: 'polka', bassStyle: 'bossa', beatPattern: 'secondline', beatsPerBar: 5, keyRoot: 5, singer: true, featuredPlayer: 'bass',
     trackMutes: { piano: true, bass: false, drums: false } },
     progressions: [{ style: 'manouche', tonic: 9, weight: 73, chords: [{ root: 9, quality: 'm6' }, { root: 4, quality: '7' }], wallet: 'discard-me' }] };
   await radio.recallStation(input);
@@ -111,8 +111,16 @@ test('station recall preserves exact seed and weighted progressions without impo
   assert.equal(radio.station().seed, input.seed); assert.equal(radio.station().progressions[0].weight, 73);
   assert.equal(radio.station().progressions[0].wallet, undefined); assert.equal(await readFile(memoryPath, 'utf8'), before);
   f.advance(10); assert.equal(radio.status().info.seed, input.seed); assert.equal(radio.status().info.pianoStyle, 'polka');
+  assert.equal(radio.status().info.featuredPlayer, 'bass');
+  await radio.settings({ featuredPlayer: 'drums' });
+  await radio.settings({ room: 40 });
+  assert.equal(radio.status().settings.featuredPlayer, 'drums');
+  assert.equal(radio.status().info.featuredPlayer, 'bass', 'the star takes effect at a bar line');
+  f.advance(5);
+  assert.equal(radio.status().info.featuredPlayer, 'drums');
   await radio.stop(); await radio.close(); const restored = await f.open();
   assert.equal(restored.station().seed, input.seed); assert.equal(restored.station().progressions[0].weight, 73);
+  assert.equal(restored.station().settings.featuredPlayer, 'drums');
   assert.equal(restored.status().learning.liked, 1);
   for (const seed of [0, -1, 0x100000000]) await assert.rejects(restored.recallStation({ ...input, seed }), error => error.status === 400);
 });

@@ -10,7 +10,7 @@
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%231a3d34'/%3E%3Cpath d='M16 41C2 15 52 6 49 30S8 55 19 25 59 31 40 47 20 20 40 19' fill='none' stroke='%23e4b75f' stroke-width='3'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="./jazz-theme.css">
 <link rel="stylesheet" href="./jazz.css?v=6">
-<link rel="stylesheet" href="./jazz-controls.css?v=15">
+<link rel="stylesheet" href="./jazz-controls.css?v=16">
 <link rel="stylesheet" href="./jazz-stage.css?v=6">
 </head>
 <body>
@@ -108,7 +108,13 @@
       <div id="jazz-part-genres" class="jazz-instrument-mix" role="group" aria-label="Instrument genres and levels">
         <div class="jazz-instrument">
           <div class="mix-head">
-            <label for="piano-genre">Piano</label>
+            <div class="instrument-title">
+              <label for="piano-genre">Piano</label>
+              <label class="player-star" title="Feature piano">
+                <input type="radio" name="featured-player" value="piano" aria-label="Feature piano">
+                <span aria-hidden="true"></span>
+              </label>
+            </div>
             <button type="button" data-mute="piano" aria-label="Mute piano" aria-pressed="false">Mute</button>
           </div>
           <select id="piano-genre" aria-label="Piano genre"></select>
@@ -120,7 +126,13 @@
         </div>
         <div class="jazz-instrument">
           <div class="mix-head">
-            <label for="bass-genre">Bass</label>
+            <div class="instrument-title">
+              <label for="bass-genre">Bass</label>
+              <label class="player-star" title="Feature bass">
+                <input type="radio" name="featured-player" value="bass" aria-label="Feature bass">
+                <span aria-hidden="true"></span>
+              </label>
+            </div>
             <button type="button" data-mute="bass" aria-label="Mute bass" aria-pressed="false">Mute</button>
           </div>
           <select id="bass-genre" aria-label="Bass genre"></select>
@@ -132,7 +144,13 @@
         </div>
         <div class="jazz-instrument">
           <div class="mix-head">
-            <label for="beat-pattern">Drums</label>
+            <div class="instrument-title">
+              <label for="beat-pattern">Drums</label>
+              <label class="player-star" title="Feature drums">
+                <input type="radio" name="featured-player" value="drums" aria-label="Feature drums">
+                <span aria-hidden="true"></span>
+              </label>
+            </div>
             <button type="button" data-mute="drums" aria-label="Mute drums" aria-pressed="false">Mute</button>
           </div>
           <select id="beat-pattern" aria-label="Drum genre"></select>
@@ -143,10 +161,13 @@
           <label class="band-toggle" title="Let the drummer take a turn in the solo rotation"><input type="checkbox" id="drum-solos" checked> Drum solos</label>
         </div>
       </div>
-      <div class="jazz-guest-players" role="group" aria-label="Guest players">
+      <div class="jazz-guest-players" role="group" aria-label="Band options">
         <label class="band-toggle"><input type="checkbox" id="tenor-sax" checked> Tenor sax</label>
         <label class="band-toggle"><input type="checkbox" id="scat-singer"> Scat singer</label>
         <button type="button" id="sax-solo" disabled title="Give the sax the next available solo">Cue sax solo</button>
+        <label class="band-toggle featured-player-reset" title="Clear the selected star">
+          <input type="radio" name="featured-player" value="none" checked> Even mix
+        </label>
       </div>
     </section>
     <div class="jazz-quick-controls">

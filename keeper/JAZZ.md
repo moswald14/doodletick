@@ -31,6 +31,8 @@ The [classic Jazz page](public/jazz.html), served at `/jazz.html` on Keeper, rem
 
 Choose a **Genre** preset to set the piano, bass and drums together. Each player also has its own genre, level and mute control. An independent player genre makes a **Custom** mix over the preset's chord chart. The players share key, tempo and beats per bar. Polka starts in two beats and jazz waltz in three; you can choose another measure afterward. Bossa, Latin, funk and polka keep a straight pulse.
 
+Select the star beside one player to give that player more musical detail while the other two support. Choose **Even mix** to clear it. The choice follows the station and its share link.
+
 **Tenor sax** and **Scat singer** add guest players. **Cue sax solo** requests the next available sax feature. The piano and bass **Solo** switches and **Drum solos** control which players can take a turn. Features last four bars, with one soloist at a time; the live player identifies the current feature. **Beat only** keeps the drums and temporarily silences pitched players, including the guests, without discarding their settings.
 
 Genre artwork and the generated stage title follow the audible arrangement. With a Custom mix, they follow the first player that differs from the preset, in piano, bass, drums order. Recorded instrument samples and synthesized alternatives play original arrangements; they are not recordings of existing songs or claims to reproduce a specific musician.

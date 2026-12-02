@@ -65,6 +65,21 @@ test('both named workflows are queried for the exact tagged commit before regist
   assert.equal(registryReads, 0);
 });
 
+test('a lagging commit index still requires both exact successful runs from recent results', async () => {
+  const fixture = recent => async endpoint => {
+    if (endpoint.includes('head_sha=')) return { workflow_runs: [] };
+    const workflow = endpoint.includes('/ci.yml/') ? 'ci.yml' : 'doodleverse-ha.yml';
+    return { workflow_runs: recent(workflow) };
+  };
+  const other = { id: 99, head_sha: 'd'.repeat(40) };
+  const checks = await requireWorkflowChecks(context, fixture(workflow => [run(workflow, other), run(workflow)]));
+  assert.deepEqual(checks.map(item => item.id), [11, 11]);
+  await assert.rejects(requireWorkflowChecks(context, fixture(workflow => [run(workflow, other)])), /exact tagged commit/);
+  await assert.rejects(requireWorkflowChecks(context, fixture(workflow => [
+    run(workflow), run(workflow, { id: 12, status: 'in_progress', conclusion: null }),
+  ])), /exact tagged commit/);
+});
+
 function promotionRegistry({ missing = null, conflict = null, matching = null } = {}) {
   const writes = [], reads = [];
   return { writes, reads,

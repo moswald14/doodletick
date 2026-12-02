@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-import { normalizeStationName, readJazzStationLink, stationCode } from './jazz-station-link.mjs?v=9';
+import { normalizeStationName, readJazzStationLink, stationCode } from './jazz-station-link.mjs?v=10';
 
 const storageKey = 'doodle-jazz-stations-v1';
 const lastStationKey = 'doodle-jazz-active-station';

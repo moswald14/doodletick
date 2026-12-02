@@ -1,3 +1,7 @@
+## 0.19.19b — Feature a Jazz player
+
+Give Piano, Bass, or Drums the star to hear extra musical detail from that player. The choice takes effect at a bar line and is saved with stations and links. **Even mix** returns to the regular arrangement.
+
 ## 0.19.17b — Doodle Jazz for the Pi
 
 - The Jazz room shares the website player’s artwork and controls. Pick from twelve genres, set each player’s style, cue the tenor sax, or recall a named station.

@@ -9,6 +9,11 @@ export async function initializeJazzRadioUI() {
   const $ = id => document.getElementById(id);
   const endpoint = './api/jazz-radio/';
   async function request(action, input) {
+    // The shared player owns the star; a classic tab may hold an older value.
+    if (action === 'settings' && input && Object.hasOwn(input, 'featuredPlayer')) {
+      input = { ...input };
+      delete input.featuredPlayer;
+    }
     const response = await fetch(endpoint + action, { cache: 'no-store', credentials: 'same-origin', signal: AbortSignal.timeout(input === undefined ? 6500 : 35000),
       ...(input === undefined ? {} : { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Keeper-Request': '1' }, body: JSON.stringify(input) }) });
     const value = await response.json(); if (!response.ok) throw new Error(value.error || 'Jazz is unavailable. Try again shortly.'); return value;

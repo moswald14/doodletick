@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process';
 import { lstat, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { djMakeBank } from './public/jazz/jazz-core.mjs?v=17';
+import { djMakeBank } from './public/jazz/jazz-core.mjs?v=19';
 import { makeJazzScatBank } from './public/jazz/jazz-scat.mjs';
 import { JAZZ_DRUM_SLOTS, JAZZ_DRUM_TAKES } from './public/jazz/jazz-drum-sounds.mjs';
 

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import { DJ_GENRES, DJ_GENRE_IDS } from './jazz/jazz-genres.mjs?v=2';
 import { JAZZ_ARRANGEMENT_DEFAULTS as SHARED_ARRANGEMENT, JAZZ_PART_GENRES,
-  validateJazzArrangement as validateSharedArrangement } from './jazz/jazz-radio-contract.mjs?v=6';
+  validateJazzArrangement as validateSharedArrangement } from './jazz/jazz-radio-contract.mjs?v=7';
 export { JAZZ_PART_GENRES };
 
 export const JAZZ_RECEIPT_FORMAT = 'doodle-jazz-chord-receipt-v1';

@@ -2,7 +2,7 @@
 /* Doodle Jazz. Original procedural composition and synthesized instruments. */
 import { validateJazzContext, validateJazzResult, validateJazzProgression } from './jazz-name-contract.mjs?v=4';
 import { DJ_GENRES, djGenreChart, genreMeter } from './jazz-genres.mjs?v=2';
-import { validJazzRequestId, validateJazzArrangement } from './jazz-radio-contract.mjs?v=6';
+import { validJazzRequestId, validateJazzArrangement } from './jazz-radio-contract.mjs?v=7';
 import { BEATMAP_RATE, validateBandBeatmap } from './beatmap/band-beatmap.mjs?v=6';
 import { JAZZ_DRUM_SLOTS, JAZZ_DRUM_TAKES } from './jazz-drum-sounds.mjs';
 const DJ_NOTES = ['C', 'D♭', 'D', 'E♭', 'E', 'F', 'G♭', 'G', 'A♭', 'A', 'B♭', 'B'];
@@ -15,7 +15,7 @@ const DJ_STYLES = DJ_GENRES;
 const DJ_DRUM_FALLBACK = { foot: 'hat', snare: 'brush', sweep: 'brush' };
 const DJ_COMPOSITION_FIELDS = ['style', 'tempo', 'swing', 'seed', 'newSet', 'beatsPerBar', 'phraseBars',
   'pianoStyle', 'bassStyle', 'beatPattern', 'beatOnly', 'keyRoot', 'favorLikes', 'singer', 'sax',
-  'pianoSolos', 'bassSolos', 'drumFills', 'favoriteProgressions'];
+  'pianoSolos', 'bassSolos', 'drumFills', 'featuredPlayer', 'favoriteProgressions'];
 const djClamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 const djFreq = n => 440 * Math.pow(2, (n - 69) / 12);
 const DJ_MOTIFS = [[0, 2, 4, 2], [0, 3, 5, 3], [0, -2, -3, 0], [0, 2, 0, -2], [0, -1, 2, 0]];
@@ -615,12 +615,80 @@ class DJComposer {
         drum(drumStyle === 'bebop' ? 'snare' : 'brush', this.drumFeel.pick(gaps), .24);
       }
     }
+    const featuredPlayer = this.config.featuredPlayer ?? 'none';
+    const feature = !solo && ['piano', 'bass', 'drums'].includes(featuredPlayer)
+      && (melodic || featuredPlayer === 'drums') && (featuredPlayer !== 'drums' || drumsAvailable);
+    if (feature) {
+      // Ornament the existing phrase without advancing its melody, harmony or
+      // drum random streams. Turning the star off returns to the same score.
+      const extra = new DJRandom((this.config.seed || 7) ^ Math.imul(this.barIndex + 1, 0x9e3779b1));
+      const support = featuredPlayer === 'piano' ? { bass: .94, drums: .78 }
+        : featuredPlayer === 'bass' ? { piano: .8, drums: .8 } : { piano: .84, bass: .9 };
+      for (const event of events) {
+        const player = event.role === 'drums' ? 'drums' : event.instrument === 'bass' ? 'bass'
+          : ['piano', 'accordion'].includes(event.instrument) ? 'piano' : null;
+        if (support[player]) event.velocity *= support[player];
+      }
+      const spots = [];
+      for (let beat = .25; beat < meter; beat += .5) spots.push(beat);
+      const first = Math.floor(extra.next() * spots.length);
+      const candidates = [...spots.slice(first), ...spots.slice(0, first)];
+      const maximum = featuredPlayer === 'drums' ? Math.min(4, Math.ceil(meter / 2) + 1)
+        : featuredPlayer === 'piano' && (singer || pianoStyle === 'cool' || phraseRole === 'cadence') ? 1 : 2;
+      let added = 0;
+      for (const beat of candidates) {
+        if (added >= maximum) break;
+        if (featuredPlayer === 'drums') {
+          const instrument = ['cool', 'waltz', 'manouche'].includes(drumStyle) ? 'brush'
+            : ['bossa', 'latin', 'polka'].includes(drumStyle) ? 'stick' : 'snare';
+          if (events.some(event => event.instrument === instrument && Math.abs(event.beat - beat) < .2)) continue;
+          events.push({ instrument, role: 'drums', note: 0, beat, time: when(beat, drumSwing), duration: 0,
+            velocity: (.11 + extra.next() * .07) * (instrument === 'brush' ? .8 : 1) });
+        } else {
+          const bass = featuredPlayer === 'bass', feel = bass ? bassSwing : pianoSwing;
+          const belongs = event => bass ? event.role === 'bass' : ['piano', 'accordion'].includes(event.instrument) || event.role === 'melody';
+          if (events.some(event => belongs(event) && Math.abs(event.beat - beat) < .23)) continue;
+          const time = when(beat, feel), tail = bass || keyboard === 'accordion' ? .07 : .23;
+          const end = !bass && phraseRole === 'cadence' ? Math.min(2.8, meter - 1) * seconds : meter * seconds;
+          const next = events.filter(event => belongs(event) && event.time > time).sort((a, b) => a.time - b.time)[0];
+          const room = Math.min(end - time - tail, (next?.time ?? end) - time - (bass ? tail : .01)) - .005;
+          if (room < .05) continue;
+          const chord = at(beat), tones = DJ_CHORDS[chord.quality];
+          const previous = events.filter(event => belongs(event) && event.time < time).sort((a, b) => b.time - a.time)[0];
+          const degree = [1, 2, 3, 4][Math.floor(extra.next() * 4)];
+          const note = this.nearestPitch(chord.root + (tones[degree] ?? tones[2]),
+            previous?.note ?? (bass ? this.lastBass : this.phrase.anchor), bass ? 33 : 60, bass ? 55 : 84);
+          if (bass && previous) previous.duration = Math.min(previous.duration, Math.max(.05, (time - previous.time) * .78));
+          add(bass ? 'bass' : keyboard, note, beat, Math.min(bass ? .3 : .22, room / seconds),
+            (bass ? .43 : .35) + extra.next() * .055, bass ? 'bass' : singer ? 'piano' : 'melody');
+        }
+        added++;
+      }
+      if (!added && featuredPlayer === 'piano') {
+        // A quick two-beat bebop line may already occupy every subdivision.
+        // Roll one quiet inner chord tone behind an existing attack instead
+        // of forcing another rhythmic entrance into that crowded measure.
+        const end = phraseRole === 'cadence' ? Math.min(2.8, meter - 1) * seconds : meter * seconds;
+        const tail = keyboard === 'accordion' ? .07 : .23;
+        const anchor = events.find(event => event.instrument === keyboard && event.time + .02 + tail + .055 < end);
+        if (anchor) {
+          const chord = at(anchor.beat), tones = DJ_CHORDS[chord.quality];
+          const choices = tones.map(tone => this.nearestPitch(chord.root + tone, anchor.note + 3, 60, 84))
+            .filter(note => !events.some(event => event.instrument === keyboard && event.note === note && Math.abs(event.time - anchor.time) < .04))
+            .sort((a, b) => Math.abs(a - anchor.note) - Math.abs(b - anchor.note));
+          if (choices.length) {
+            const time = anchor.time + .02, room = end - time - tail - .005;
+            add(keyboard, choices[0], anchor.beat, Math.min(.22, room / seconds), .29, 'piano', time - when(anchor.beat, pianoSwing));
+          }
+        }
+      }
+    }
     events.sort((a, b) => a.time - b.time);
     const info = { seed: this.config.seed || 7, style: this.config.style, tempo: this.config.tempo, swing: this.config.swing,
       beatsPerBar: meter, phraseBars: this.config.phraseBars, beatPattern: this.config.beatPattern,
       beatOnly: this.config.beatOnly, keyRoot: this.config.keyRoot, favorLikes: this.config.favorLikes, tonic: this.tonic,
       singer: this.config.singer, sax: this.config.sax, pianoSolos: this.config.pianoSolos,
-      bassSolos: this.config.bassSolos, drumFills: this.config.drumFills, solo, soloStarted, saxPickup,
+      bassSolos: this.config.bassSolos, drumFills: this.config.drumFills, featuredPlayer, solo, soloStarted, saxPickup,
       fromFavorite,
       phase: phase + ' · ' + phraseRole, phraseRole,
       lead: this.config.beatOnly ? 'drums' : solo ?? (singer && leadBeats.length ? 'scat' : replyBeats.length ? 'bass' : 'piano'),

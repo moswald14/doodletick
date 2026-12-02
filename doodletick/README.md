@@ -1,4 +1,4 @@
-# Doodle Tick Keeper · 0.19.17b
+# Doodle Tick Keeper · 0.19.19b
 
 Open **Mushroom Miner** and save your public DVC receiving address with your Home Assistant sign-in. You can copy the address or the Windows command and download a public address file for the desktop miner.
 

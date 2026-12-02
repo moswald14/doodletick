@@ -1,21 +1,21 @@
 // SPDX-License-Identifier: GPL-3.0-only
-import { DJ_NOTES, DJ_STYLES, DJRandom, djClamp, djMakeBank } from './jazz-core.mjs?v=18';
+import { DJ_NOTES, DJ_STYLES, DJRandom, djClamp, djMakeBank } from './jazz-core.mjs?v=19';
 import { genreMeter } from './jazz-genres.mjs?v=2';
 import { loadJazzRecordings } from './jazz-acoustic.mjs?v=3';
 import { JAZZ_MAX_VOLUME, JAZZ_MOODS, JAZZ_OPENING_MIX_FIELDS, JAZZ_PART_STYLE_FIELDS, JAZZ_SHUFFLE_FIELDS, JAZZ_SHUFFLE_MODES,
   djShuffleSettings, djTimeSeed, jazzCurrentMoodMix, jazzInstrumentGenres, jazzMood, jazzMoodStationFits,
   jazzShuffleMinutes, jazzStageGenre, jazzStageTitle } from './jazz-settings.mjs?v=13';
-import { makeJazzSettingsLink, readJazzSettingsLink } from './jazz-share.mjs?v=10';
-import { makeJazzStationLink, readJazzStationLink } from './jazz-station-link.mjs?v=9';
-import { createJazzStations, loadLastJazzStation } from './jazz-stations.mjs?v=12';
-import { createJazzBandUI } from './jazz-band-ui.mjs?v=14';
+import { makeJazzSettingsLink, readJazzSettingsLink } from './jazz-share.mjs?v=11';
+import { makeJazzStationLink, readJazzStationLink } from './jazz-station-link.mjs?v=10';
+import { createJazzStations, loadLastJazzStation } from './jazz-stations.mjs?v=13';
+import { createJazzBandUI } from './jazz-band-ui.mjs?v=15';
 import { createJazzAnnouncer, createJazzVoiceSettings } from './jazz-announcer.mjs?v=10';
 import { createJazzBroadcast } from './jazz-broadcast.mjs?v=6';
 import { makeJazzScatBank } from './jazz-scat.mjs';
-import { createJazzAudioPath } from './jazz-audio-path.mjs?v=2';
+import { createJazzAudioPath } from './jazz-audio-path.mjs?v=3';
 import { parseJazzDotVoice } from './jazz-dot-voices.mjs';
-import { JAZZ_DEFAULT_SETTINGS, validateJazzArrangement } from './jazz-radio-contract.mjs?v=6';
-import { loadLearnedProgressions, readLegacyProgressions, rememberLikedProgression, showEarlierRecordings } from './jazz-library.mjs?v=10';
+import { JAZZ_DEFAULT_SETTINGS, validateJazzArrangement } from './jazz-radio-contract.mjs?v=7';
+import { loadLearnedProgressions, readLegacyProgressions, rememberLikedProgression, showEarlierRecordings } from './jazz-library.mjs?v=11';
 import { createListenerCounter } from './listener-analytics.mjs';
 import { prepareBeatmap } from './beatmap/render-request.mjs?v=9';
 import { loadBeatmapProjects } from './beatmap/live-project.mjs';

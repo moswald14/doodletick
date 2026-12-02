@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-import { DJ_NOTES, djValidateFavoriteProgressions } from './jazz-core.mjs?v=18';
+import { DJ_NOTES, djValidateFavoriteProgressions } from './jazz-core.mjs?v=19';
 import { validateJazzProgression, validateJazzResult } from './jazz-name-contract.mjs?v=4';
 
 const MEMORY = 'band-memory';

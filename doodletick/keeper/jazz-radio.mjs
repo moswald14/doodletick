@@ -2,7 +2,7 @@
 import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { DJRenderer, DJ_STYLES, djMakeBank, djValidateFavoriteProgressions } from './public/jazz/jazz-core.mjs?v=17';
+import { DJRenderer, DJ_STYLES, djMakeBank, djValidateFavoriteProgressions } from './public/jazz/jazz-core.mjs?v=19';
 import { djShuffleSettings, djTimeSeed, jazzCurrentMoodMix } from './public/jazz/jazz-settings.mjs?v=13';
 import { createChadLines } from './public/jazz/jazz-chad.mjs?v=1';
 import { JAZZ_DEFAULT_SETTINGS, JAZZ_ANNOUNCER_DEFAULTS, JAZZ_NOW_FORMAT, JAZZ_SHUFFLE_MODES,

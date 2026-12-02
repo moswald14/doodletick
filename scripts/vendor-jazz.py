@@ -8,7 +8,7 @@ import subprocess
 import zipfile
 
 
-REVISION = "e4e6a46d49e3a8918ef1181a13a9119dd2075679"
+REVISION = "16d8fb49763851e25b6a78c70d89c52359976025"
 ROOT = Path(__file__).resolve().parents[1] / "keeper"
 PLAYER = ROOT / "public" / "jazz"
 MODULES = """
@@ -43,7 +43,7 @@ def adapt_page(source):
     news = body.index('  <details class="android-hide"><summary>Listener counts')
     body = body[:news] + body[body.index("</details>", news) + len("</details>"):]
     body = body.replace(
-        '<script type="module" src="./jazz-player.mjs?v=32"></script>',
+        '<script type="module" src="./jazz-player.mjs?v=33"></script>',
         '<script type="module" src="./keeper-host.mjs"></script>',
     )
     body = body.replace(

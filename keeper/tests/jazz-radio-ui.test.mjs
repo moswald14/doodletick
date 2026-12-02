@@ -13,6 +13,8 @@ const source = (await readFile(new URL('../public/jazz-radio-ui.mjs', import.met
   .replace(/^import[^\n]*\n/gm, '').replace('export async function initializeJazzRadioUI', 'async function initializeJazzRadioUI');
 const copy = value => JSON.parse(JSON.stringify(value));
 const flush = () => new Promise(resolve => setImmediate(resolve));
+const classicDefaults = { ...JAZZ_DEFAULT_SETTINGS };
+delete classicDefaults.featuredPlayer;
 const info = { seed: 7, set: 1, style: 'swing', key: 'C major', chord: 'Cmaj9', phase: 'Call', tempo: 112, bar: 1, bars: 32, chorus: 1, beat: 0 };
 function station() {
   return { enabled: true, running: true, starting: false, revision: 1, settings: { ...JAZZ_DEFAULT_SETTINGS }, info: { ...info },
@@ -108,7 +110,7 @@ test('a slow settings response cannot overwrite newer input before its debounce 
   f.input('tempo', 140); f.timer(400); await flush(); assert.equal(f.pending.length, 1);
   f.input('bass', 44); f.resolve(0); await flush();
   assert.equal(f.field('bass').value, '44'); assert.equal(f.field('tempo').value, '140');
-  f.timer(400); await flush(); assert.deepEqual(f.pending[1].input, { ...JAZZ_DEFAULT_SETTINGS, tempo: 140, bass: 44 });
+  f.timer(400); await flush(); assert.deepEqual(f.pending[1].input, { ...classicDefaults, tempo: 140, bass: 44 });
   f.resolve(1); await flush(); assert.equal(f.field('bass').value, '44'); assert.equal(f.remote().settings.bass, 44);
 });
 
@@ -118,8 +120,44 @@ test('queued full arrangements preserve all newer edits until the newest save co
   f.input('piano', 35); f.timer(400); await flush();
   f.input('drums', 52); f.timer(400); await flush(); assert.equal(f.pending.length, 1, 'settings writes are serialized');
   f.resolve(0); await flush(); assert.equal(f.pending[1].input.piano, 35); assert.equal(f.field('drums').value, '52');
-  f.resolve(1); await flush(); assert.deepEqual(f.pending[2].input, { ...JAZZ_DEFAULT_SETTINGS, room: 21, piano: 35, drums: 52 });
+  f.resolve(1); await flush(); assert.deepEqual(f.pending[2].input, { ...classicDefaults, room: 21, piano: 35, drums: 52 });
   f.resolve(2); await flush(); assert.equal(f.field('piano').value, '35'); assert.equal(f.field('drums').value, '52');
+});
+
+test('classic delayed edits, mood changes and Undo cannot overwrite the shared player star', async t => {
+  const f = await fixture(t);
+  const remoteStar = featuredPlayer => f.setRemote({ ...f.remote(), revision: f.remote().revision + 1,
+    settings: { ...f.remote().settings, featuredPlayer } });
+  const resolveSettings = async index => {
+    const request = f.pending[index];
+    assert.equal(request.action, 'settings');
+    assert.equal(Object.hasOwn(request.input, 'featuredPlayer'), false, 'Classic settings omit the shared star.');
+    const featuredPlayer = f.remote().settings.featuredPlayer;
+    f.resolve(index, { settings: { ...f.remote().settings, ...request.input } });
+    await flush();
+    assert.equal(f.band().getSettings().featuredPlayer, featuredPlayer, 'The server star survives the unrelated edit.');
+  };
+
+  remoteStar('piano'); f.timer(1250); await flush();
+  assert.equal(f.band().getSettings().featuredPlayer, 'piano');
+  remoteStar('bass');
+  f.input('tempo', 140); f.timer(400); await flush();
+  assert.equal(f.pending[0].input.tempo, 140);
+  await resolveSettings(0);
+
+  remoteStar('drums');
+  f.field('jazz-mood').value = 'sleepy'; f.field('jazz-mood').fire('change'); await flush();
+  assert.equal(f.pending[1].input.mood, 'sleepy');
+  await resolveSettings(1);
+
+  f.click('shuffle-settings'); await flush();
+  assert.equal(f.pending[2].action, 'shuffle');
+  f.resolve(2, { settings: { ...f.remote().settings, tempo: 78, room: 60, featuredPlayer: 'piano' } }); await flush();
+  remoteStar('bass');
+  f.click('undo-shuffle'); await flush();
+  assert.equal(f.pending[3].input.tempo, 140);
+  assert.equal(f.pending[3].input.room, JAZZ_DEFAULT_SETTINGS.room);
+  await resolveSettings(3);
 });
 
 test('an older poll and an older shuffle response cannot restore obsolete settings', async t => {
@@ -167,7 +205,7 @@ test('band meter, phrase, beat-only and key edits preserve the full station sett
   const f = await fixture(t);
   f.band().changeSettings({ beatsPerBar: 7, phraseBars: 8, beatOnly: true, keyRoot: 9 });
   assert.equal(f.pending.length, 0); f.timer(400); await flush();
-  assert.deepEqual(f.pending[0].input, { ...JAZZ_DEFAULT_SETTINGS, beatsPerBar: 7, phraseBars: 8, beatOnly: true, keyRoot: 9 });
+  assert.deepEqual(f.pending[0].input, { ...classicDefaults, beatsPerBar: 7, phraseBars: 8, beatOnly: true, keyRoot: 9 });
   f.resolve(0); await flush(); assert.equal(f.remote().settings.beatsPerBar, 7);
   f.leave(); assert.equal(f.bandDisposed(), true);
 });

@@ -1,3 +1,8 @@
+# 0.19.19b — Feature a Jazz player
+
+- Select the star beside Piano, Bass, or Drums to give that player a more active part. Choose **Even mix** to clear it.
+- Save the featured player with a station or settings link. Earlier stations and links still open.
+
 # 0.19.17b — Doodle Jazz for the Pi
 
 - Open the current Jazz room from the Keeper sidebar, with twelve genres, independent player styles and named stations.

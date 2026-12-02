@@ -143,6 +143,27 @@ main { padding-top: 12px; }
 }
 .jazz-instrument .mix-head { margin: 0; gap: 6px; }
 .jazz-instrument .mix-head label { font-weight: 600; font-size: 12px; }
+.instrument-title { display: flex; align-items: center; gap: 3px; min-width: 0; }
+.jazz-instrument .player-star {
+  display: inline-grid;
+  position: relative;
+  width: 27px;
+  height: 27px;
+  flex: 0 0 27px;
+  place-items: center;
+  border-radius: 5px;
+  color: var(--muted);
+  cursor: pointer;
+}
+.player-star input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: inherit; }
+.player-star span { pointer-events: none; font: 20px/1 'Segoe UI Symbol', sans-serif; }
+.player-star span::before { content: '☆'; }
+.player-star:hover, .player-star:has(input:focus-visible) { outline: 2px solid var(--gold); outline-offset: 1px; }
+.player-star:has(input:checked) { background: var(--gold); color: #292314; }
+.player-star input:checked + span::before { content: '★'; }
+.player-star:has(input:disabled) { opacity: .55; cursor: default; }
+.jazz-instrument:has(.player-star input:checked) { border-color: var(--gold); }
+.featured-player-reset { margin-inline-start: auto; }
 .jazz-instrument .mix-head button, .jazz-playback-bar button, .key-wheel-tools button, .jazz-guest-players button {
   width: auto;
   min-height: 27px;
@@ -271,6 +292,7 @@ main { padding-top: 12px; }
   .jazz-instrument { grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr); align-items: center; column-gap: 8px; }
   .instrument-level { grid-column: 2; }
   .jazz-instrument .band-toggle { grid-area: 2 / 1; }
+  .jazz-instrument .mix-head { flex-wrap: wrap; gap: 2px; }
 }
 @media (max-width: 360px) {
   .masthead .brand svg { display: none; }

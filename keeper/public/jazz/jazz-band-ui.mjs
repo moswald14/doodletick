@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import { DJ_GENRES } from './jazz-genres.mjs?v=2';
 import { djSuggestKey, jazzInstrumentGenres, JAZZ_PART_STYLE_FIELDS } from './jazz-settings.mjs?v=7';
-import { JAZZ_METERS, JAZZ_PHRASE_BARS } from './jazz-radio-contract.mjs?v=3';
+import { JAZZ_METERS, JAZZ_PHRASE_BARS } from './jazz-radio-contract.mjs?v=7';
 
 const notes = ['C', 'D♭', 'D', 'E♭', 'E', 'F', 'G♭', 'G', 'A♭', 'A', 'B♭', 'B'];
 const fifths = [0, 7, 2, 9, 4, 11, 6, 1, 8, 3, 10, 5];
@@ -87,6 +87,7 @@ export function createJazzBandUI({ getSettings, getStation, changeSettings }) {
   map.hidden = true;
   genres[2].add(map);
   const presets = [...document.querySelectorAll('[data-style]')];
+  const featured = [...document.querySelectorAll('input[name="featured-player"]')];
   const customStatus = $('custom-genre');
   let busy = false;
   const change = patch => { if (!busy) changeSettings(patch); };
@@ -99,6 +100,9 @@ export function createJazzBandUI({ getSettings, getStation, changeSettings }) {
   });
   beatOnly.addEventListener('change', () => change({ beatOnly: beatOnly.checked }));
   favor.addEventListener('change', () => change({ favorLikes: favor.checked }));
+  for (const control of featured) {
+    control.addEventListener('change', () => { if (control.checked) change({ featuredPlayer: control.value }); });
+  }
   const chooseKey = root => {
     keyStatus.textContent = '';
     change({ keyRoot: root });
@@ -137,6 +141,10 @@ export function createJazzBandUI({ getSettings, getStation, changeSettings }) {
       phrase.value = String(settings.phraseBars);
       beatOnly.checked = settings.beatOnly;
       favor.checked = settings.favorLikes;
+      for (const control of featured) {
+        control.checked = control.value === (settings.featuredPlayer ?? 'none');
+        control.disabled = busy || settings.beatOnly && ['piano', 'bass'].includes(control.value);
+      }
       const autoKey = settings.keyRoot === 'auto';
       const tonic = autoKey ? station.info?.tonic ?? DJ_GENRES[settings.style].tonic : settings.keyRoot;
       auto.setAttribute('aria-pressed', autoKey);

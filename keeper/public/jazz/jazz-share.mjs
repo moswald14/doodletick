@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-import { validateRadioSettings } from './jazz-radio-contract.mjs?v=6';
+import { JAZZ_FEATURED_PLAYERS, validateRadioSettings } from './jazz-radio-contract.mjs?v=7';
 import { JAZZ_MAX_VOLUME, JAZZ_SHUFFLE_INTERVALS, JAZZ_SHUFFLE_MODES, jazzShuffleMinutes } from './jazz-settings.mjs?v=11';
 
 const parameter = 'settings';
@@ -11,7 +11,7 @@ const allGenres = [...originalGenres, 'polka', 'waltz', 'secondline', 'manouche'
 const originalDrumPatterns = ['genre', 'swing', 'cool', 'bossa', 'latin', 'funk'];
 const partGenres = ['genre', ...allGenres];
 export const jazzSettingsCodeLength = 16;
-const settingsCode = /^J(?:[12][0-9A-Za-z]{1,12}|[34][0-9A-Za-z]{1,14}|5[0-9A-Za-z]{1,15}|[678][0-9A-Za-z]{1,16})$/;
+const settingsCode = /^J(?:[12][0-9A-Za-z]{1,12}|[34][0-9A-Za-z]{1,14}|5[0-9A-Za-z]{1,15}|[6789][0-9A-Za-z]{1,16})$/;
 const range = (start, length) => Array.from({ length }, (_, i) => start + i);
 const percent = range(0, 101), toggle = [false, true];
 // Link formats depend on this order and these ranges.
@@ -29,7 +29,8 @@ const fields = format => [
   ...(format >= 'J5' ? [['shuffleMode', JAZZ_SHUFFLE_MODES]] : []),
   ...(format >= 'J6' ? ['singer', 'shuffleKey', 'shuffleMeter'].map(key => [key, toggle]) : []),
   ...(format >= 'J7' ? [['sax', toggle]] : []),
-  ...(format >= 'J8' ? ['pianoSolos', 'bassSolos', 'drumFills'].map(key => [key, toggle]) : [])
+  ...(format >= 'J8' ? ['pianoSolos', 'bassSolos', 'drumFills'].map(key => [key, toggle]) : []),
+  ...(format >= 'J9' ? [['featuredPlayer', JAZZ_FEATURED_PLAYERS]] : [])
 ];
 
 function validateSettings(value) {
@@ -82,7 +83,7 @@ export function readJazzSettingsLink(address) {
     if (older.length > 2048) throw new Error('This settings link is too large.');
     return validateSettings({ bassSolos: true, ...JSON.parse(older) });
   }
-  const code = [...params.keys()].find(key => /^J[1-8]/.test(key));
+  const code = [...params.keys()].find(key => /^J[1-9]/.test(key));
   if (!code) return null;
   if (!settingsCode.test(code)) throw new Error('Invalid settings code.');
 
@@ -108,7 +109,7 @@ export function makeJazzSettingsLink(address, prefs, drumSource) {
   const expanded = settings.volume > 100 || settings.shuffleMode !== 'random';
   const newArrangement = settings.singer || settings.shuffleKey || settings.shuffleMeter;
   const customSolos = !settings.pianoSolos || !settings.bassSolos || !settings.drumFills;
-  const prefix = customSolos ? 'J8' : settings.sax ? 'J7' : newArrangement ? 'J6' : expanded ? 'J5' : timedShuffle ? 'J4'
+  const prefix = settings.featuredPlayer !== 'none' ? 'J9' : customSolos ? 'J8' : settings.sax ? 'J7' : newArrangement ? 'J6' : expanded ? 'J5' : timedShuffle ? 'J4'
     : mixedGenres ? 'J3' : originalGenres.includes(settings.style) ? 'J1' : 'J2';
   let number = 0n;
   for (const [key, options] of fields(prefix)) {

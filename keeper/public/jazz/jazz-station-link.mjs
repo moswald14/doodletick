@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import { decodeJazzNumber, encodeJazzNumber, jazzSettingsCodeLength,
-  makeJazzSettingsLink, readJazzSettingsLink } from './jazz-share.mjs?v=10';
+  makeJazzSettingsLink, readJazzSettingsLink } from './jazz-share.mjs?v=11';
 import { validateJazzProgression } from './jazz-name-contract.mjs?v=4';
 
 const compactPrefix = 'S2';
@@ -64,6 +64,9 @@ export async function makeJazzStationLink(address, settings, seed, favorites, na
   const url = new URL(makeJazzSettingsLink(address, settings, 'band'));
   const settingsCode = url.search.slice(1);
   const packed = numberToBytes(decodeJazzNumber(settingsCode.slice(2)));
+  if (packed.length > maxSettingsBytes) throw invalid();
+  // J9 occupies 0x81..0x8c: the nonempty packed value cannot collide with
+  // the reserved 0x80 prefix used for compressed station payloads.
   const header = (Number(settingsCode[1]) - 1) * 16 + packed.length;
   const progressions = favorites.slice(0, maxFavorites);
   const bytes = [header, ...packed, seed >>> 24, seed >>> 16 & 255, seed >>> 8 & 255, seed & 255, progressions.length];
@@ -111,7 +114,7 @@ export async function readJazzStationLink(address) {
   const header = next();
   if (compact) {
     const format = (header >> 4) + 1, size = header & 15;
-    if (format > 8 || size < 1 || size > maxSettingsBytes) throw invalid();
+    if (format > 9 || size < 1 || size > maxSettingsBytes) throw invalid();
     url.search = 'J' + format + encodeJazzNumber(bytesToNumber(Array.from({ length: size }, next)));
   } else {
     if (header < 3 || header > jazzSettingsCodeLength) throw invalid();
