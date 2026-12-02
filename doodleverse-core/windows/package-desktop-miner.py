@@ -54,11 +54,12 @@ def package(args):
         roots[f'keeper/public/{name}'] = REPOSITORY / 'keeper/public' / name
     source_files = (
         'Build-Miner-Gui.ps1', 'Build-Native-Gpu.ps1', 'WebView2-Sdk.ps1', 'WebView2-Sdk.lock.json', Path(__file__).name,
-        'DesktopMinerInput.cs', 'DesktopMinerWindow.cs', 'DesktopMinerTests.cs',
+        'DesktopMinerInput.cs', 'DesktopMinerWindow.cs', 'DesktopMiningDefaults.cs', 'DesktopMinerTests.cs',
         'DesktopGpuActivity.cs', 'DesktopGpuPicker.cs', 'DesktopWalletCatalog.cs', 'DesktopWalletWindow.cs',
         'DesktopWalletBalance.cs', 'DesktopDvcWallet.cs', 'DesktopDvcWalletTests.cs', 'DesktopMinerUpdates.cs',
         'DesktopKeeperStartup.cs', 'DesktopKeeperStartupTests.cs',
-        'DesktopMinerUpdateTests.cs', 'Doodleverse-Miner.ico', 'mine-scrypt-cli.mjs',
+        'DesktopMinerUpdateTests.cs', 'Doodleverse-Miner.ico', 'mine-scrypt-cli.mjs', 'intaglio-feed.mjs',
+        'dvc-stratum-client.mjs', 'launch-dvc-stratum.mjs',
         'desktop-gpu-round.mjs', 'NativeGpu.cpp', 'NativeScrypt.hlsl', 'scrypt-cpu-round.mjs', 'scrypt-cpu-worker.mjs',
     )
     roots.update({f'doodleverse-core/windows/{name}': WINDOWS / name for name in source_files})

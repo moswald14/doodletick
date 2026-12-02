@@ -1,0 +1,30 @@
+{
+  "name": "Doodleverse Solo Pool",
+  "version": "0.1.2",
+  "slug": "dvc_solo_pool",
+  "description": "Scrypt Stratum pool with a dedicated Doodleverse mainnet node",
+  "arch": ["aarch64"],
+  "startup": "application",
+  "boot": "auto",
+  "init": true,
+  "stage": "experimental",
+  "backup": "cold",
+  "timeout": 60,
+  "host_network": false,
+  "ingress": false,
+  "watchdog": "tcp://[HOST]:39474",
+  "ports": {"39474/tcp": 39474},
+  "ports_description": {"39474/tcp": "Scrypt Stratum miner connections"},
+  "options": {
+    "payout_address": "",
+    "worker": "dvc.nicehash",
+    "worker_password": "",
+    "mode": "verify"
+  },
+  "schema": {
+    "payout_address": "str?",
+    "worker": "match(^[A-Za-z0-9_.-]{1,64}$)",
+    "worker_password": "password?",
+    "mode": "list(verify|live)"
+  }
+}

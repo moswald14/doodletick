@@ -26,7 +26,7 @@ $common = @(
     '/optimize+',
     '/platform:x64',
     '/codepage:65001',
-    '/reference:System.Drawing.dll,System.Net.Http.dll,System.Numerics.dll,System.Runtime.Serialization.dll,System.Windows.Forms.dll,System.Xml.dll',
+    '/reference:System.Drawing.dll,System.Net.Http.dll,System.Numerics.dll,System.Runtime.Serialization.dll,System.Security.dll,System.Windows.Forms.dll,System.Xml.dll',
     ('/reference:' + (Join-Path $targetDirectory 'Microsoft.Web.WebView2.Core.dll')),
     ('/reference:' + (Join-Path $targetDirectory 'Microsoft.Web.WebView2.WinForms.dll')),
     "/win32icon:$icon",
@@ -35,6 +35,7 @@ $common = @(
 $sources = @(
     (Join-Path $PSScriptRoot 'DesktopMinerInput.cs'),
     (Join-Path $PSScriptRoot 'DesktopMinerWindow.cs'),
+    (Join-Path $PSScriptRoot 'DesktopMiningDefaults.cs'),
     (Join-Path $PSScriptRoot 'DesktopGpuPicker.cs'),
     (Join-Path $PSScriptRoot 'DesktopGpuActivity.cs'),
     (Join-Path $PSScriptRoot 'DesktopWalletBalance.cs'),

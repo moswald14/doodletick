@@ -9,7 +9,7 @@ const WORKER_SCRIPT = new URL('./scrypt-cpu-worker.mjs', import.meta.url);
 
 export async function mineScryptCpu({
   header, target, signal, startNonce = 0, maxSeconds = 60,
-  cpuThreads = DEFAULT_CPU_THREADS, maxCandidates = cpuThreads * CPU_WORKER_CANDIDATES, onProgress = () => {},
+  cpuThreads = DEFAULT_CPU_THREADS, maxCandidates = cpuThreads * CPU_WORKER_CANDIDATES, onProgress = () => {}, onSearchedNonce,
 }) {
   if (!(header instanceof Uint8Array) || header.length !== 80) throw Error('Scrypt work needs an 80-byte block header.');
   if (typeof target !== 'string' || !/^[0-9a-f]{64}$/.test(target) || /^0+$/.test(target)) throw Error('Scrypt work needs a nonzero, lowercase 256-bit hex target.');
@@ -32,6 +32,17 @@ export async function mineScryptCpu({
   };
   const limit = Math.min(NONCE_SPACE, startNonce + maxCandidates);
   const count = Math.ceil((limit - startNonce) / CPU_WORKER_CANDIDATES);
+  function sampleCompleted() {
+    if (!onSearchedNonce || signal?.aborted) return;
+    for (let index = 0; index < count; index++) {
+      const attempts = Atomics.load(counters, index);
+      if (attempts === 0) continue;
+      // The worker stops at its first solution. The penultimate attempt
+      // is a rejected proof even when the final attempt was the solution.
+      onSearchedNonce(startNonce + index * CPU_WORKER_CANDIDATES + Math.max(0, attempts - 2));
+      return;
+    }
+  }
   let removeAbortListener, timer, progressTimer, result;
   try {
     result = await new Promise((resolve, reject) => {
@@ -42,7 +53,10 @@ export async function mineScryptCpu({
       removeAbortListener = () => signal?.removeEventListener('abort', stop);
       timer = setTimeout(exhaust, timeLimit);
       progressTimer = setInterval(() => {
-        try { onProgress({ phase: 'searching', ...stats() }); }
+        try {
+          onProgress({ phase: 'searching', ...stats() });
+          sampleCompleted();
+        }
         catch (error) { reject(error); }
       }, 250);
 
@@ -85,5 +99,6 @@ export async function mineScryptCpu({
     clearInterval(progressTimer);
     await Promise.all(workers.map(worker => worker.terminate()));
   }
+  sampleCompleted();
   return { ...result, ...stats() };
 }

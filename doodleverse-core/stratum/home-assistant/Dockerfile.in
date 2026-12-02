@@ -1,0 +1,7 @@
+FROM @CORE_IMAGE@
+WORKDIR /opt/dvc-solo-pool
+COPY runtime/ ./
+LABEL io.hass.name="Doodleverse Solo Pool" io.hass.description="Scrypt Stratum solo mining pool" \
+      io.hass.type="addon" io.hass.version="@VERSION@" io.hass.arch="aarch64"
+HEALTHCHECK --interval=15s --timeout=3s --start-period=20s CMD ["node", "-e", "const socket = require('node:net').connect(39474, '127.0.0.1'); socket.setTimeout(1500); socket.once('connect', () => { socket.destroy(); process.exit(0); }); socket.once('timeout', () => process.exit(1)); socket.once('error', () => process.exit(1));"]
+CMD ["node", "addon.mjs"]

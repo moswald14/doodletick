@@ -27,6 +27,25 @@ or hybrid mode. Replace the example IDs with IDs from your list.
 .\Mine-Doodleverse.cmd --network main --address YOUR_PUBLIC_DVC_ADDRESS --gpu-devices "0000000000001234,0000000000005678"
 ```
 
+Add `--intaglio-entropy` to share sampled rejected Scrypt proofs with Intaglio Studio on this PC. In Photo Dither, select the miner source while the run is active. Samples travel through `http://127.0.0.1:4338/v1/dither` and are intended for procedural art.
+
+## Mine through your LAN pool
+
+Start with `--stratum` and supply your Solo Pool’s private IPv4 address and port. Choose the network and public DVC payout configured on that pool. The miner checks both before it starts hashing.
+
+```powershell
+$env:DVC_STRATUM_PASSWORD = [System.Net.NetworkCredential]::new('', (Read-Host 'Pool worker password' -AsSecureString)).Password
+try {
+  .\Mine-Doodleverse.cmd --stratum 192.168.1.50:39474 --worker YOUR_WORKER --network main --address YOUR_PUBLIC_DVC_ADDRESS --intaglio-entropy
+} finally {
+  Remove-Item -LiteralPath Env:DVC_STRATUM_PASSWORD
+}
+```
+
+Use the pool’s live setting for this mode. This is a direct LAN connection to your own Doodleverse Solo Pool. The worker password is a dedicated Stratum credential and reaches the pool over plain TCP. Use it on a LAN you control.
+
+An active run waits through pool restarts, reconnects to the same address, and checks the network and payout again before hashing. Ctrl+C cancels the wait.
+
 ## Check your hardware
 
 ```powershell

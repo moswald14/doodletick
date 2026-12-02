@@ -56,7 +56,7 @@ export function targetFromBits(bits) {
   if (target <= 0n || target >= 1n << 256n) fail('Mining target is outside 256 bits.');
   return target.toString(16).padStart(64, '0');
 }
-export function createScryptWork(template, address, network, extraNonce = randomBytes(12)) {
+export function prepareScryptBlock(template, address, network) {
   if (!SCRYPT_NETWORKS[network]?.enabled) fail('This chain is not enabled for mining.');
   const script = addressScript(address, network);
   if (!template || typeof template !== 'object') fail('Invalid node template.');
@@ -69,8 +69,9 @@ export function createScryptWork(template, address, network, extraNonce = random
   if (target !== template.target) fail('Node target disagrees with compact difficulty.');
   integer(template.coinbasevalue, 21000000 * 100000000);
   integer(template.dvcminerreward, template.coinbasevalue);
-  if (!Buffer.isBuffer(extraNonce) || extraNonce.length !== 12) fail('A 12-byte extra nonce is required.');
-  const sig = Buffer.concat([scriptHeight(template.height), Buffer.from([12]), extraNonce, Buffer.from([3, 68, 86, 67])]);
+  const heightScript = scriptHeight(template.height);
+  const coinbaseTag = Buffer.from([3, 68, 86, 67]);
+  const signatureSize = heightScript.length + 1 + 12 + coinbaseTag.length;
   const outputs = [[template.dvcminerreward, script]];
   const founder = template.dvcfoundation;
   if (template.height === 1) {
@@ -92,29 +93,69 @@ export function createScryptWork(template, address, network, extraNonce = random
     }
     feesAtoms = integer(feesAtoms + integer(fee, template.dvcminerreward), template.dvcminerreward);
   }
-  const coinbase = Buffer.concat([u32(1), Buffer.from([1]), Buffer.alloc(32), Buffer.from('ffffffff', 'hex'), compactSize(sig.length), sig, Buffer.from('ffffffff', 'hex'), compactSize(outputs.length), ...outputs.flatMap(([value, output]) => [u64(value), compactSize(output.length), output]), u32(0)]);
-  let hashes = [sha256d(coinbase), ...template.transactions.map((tx, i) => {
+  const coinbasePrefix = Buffer.concat([
+    u32(1), Buffer.from([1]), Buffer.alloc(32), Buffer.from('ffffffff', 'hex'),
+    compactSize(signatureSize), heightScript, Buffer.from([12]),
+  ]);
+  const coinbaseSuffix = Buffer.concat([
+    coinbaseTag, Buffer.from('ffffffff', 'hex'), compactSize(outputs.length),
+    ...outputs.flatMap(([value, output]) => [u64(value), compactSize(output.length), output]), u32(0),
+  ]);
+  const merkleBranches = [];
+  let hashes = [null, ...template.transactions.map((tx, i) => {
     const claimed = bytes(tx.txid, 32).reverse(), actual = sha256d(transactions[i]);
     if (!claimed.equals(actual)) fail('Transaction identifier mismatch or unsupported witness transaction.');
     return claimed;
   })];
   while (hashes.length > 1) {
+    // The open leftmost position belongs to the worker's eventual coinbase.
+    merkleBranches.push(hashes[1]);
     if (hashes.length % 2) hashes.push(hashes.at(-1));
-    const level = []; for (let i = 0; i < hashes.length; i += 2) level.push(sha256d(Buffer.concat([hashes[i], hashes[i + 1]])));
+    const level = [null];
+    for (let i = 2; i < hashes.length; i += 2) level.push(sha256d(Buffer.concat([hashes[i], hashes[i + 1]])));
     hashes = level;
   }
-  const header = Buffer.concat([u32(template.version), bytes(template.previousblockhash, 32).reverse(), hashes[0], u32(template.curtime), u32(parseInt(template.bits, 16)), u32(0)]);
-  const body = Buffer.concat([compactSize(transactions.length + 1), coinbase, ...transactions]);
+  const header = Buffer.concat([
+    u32(template.version), bytes(template.previousblockhash, 32).reverse(), Buffer.alloc(32),
+    u32(template.curtime), u32(parseInt(template.bits, 16)), u32(0),
+  ]);
   return {
-    header, body, target, height: template.height, previous: template.previousblockhash, address,
+    header, coinbasePrefix, coinbaseSuffix, merkleBranches, transactions,
+    target, height: template.height, previous: template.previousblockhash, address,
     reward: template.dvcminerreward, transactionCount: transactions.length, feesAtoms,
   };
 }
+
+export function scryptBlockHeader(work, coinbase, time, nonce = 0) {
+  const header = Buffer.from(work.header);
+  const root = work.merkleBranches.reduce((hash, branch) => sha256d(Buffer.concat([hash, branch])), sha256d(coinbase));
+  root.copy(header, 36);
+  if (time !== undefined) header.writeUInt32LE(integer(time, 0xffffffff), 68);
+  header.writeUInt32LE(integer(nonce, 0xffffffff), 76);
+  return header;
+}
+
+export function scryptBlockBody(work, coinbase) {
+  return Buffer.concat([compactSize(work.transactions.length + 1), coinbase, ...work.transactions]);
+}
+
+export function createScryptWork(template, address, network, extraNonce = randomBytes(12)) {
+  if (!Buffer.isBuffer(extraNonce) || extraNonce.length !== 12) fail('A 12-byte extra nonce is required.');
+  const work = prepareScryptBlock(template, address, network);
+  const coinbase = Buffer.concat([work.coinbasePrefix, extraNonce, work.coinbaseSuffix]);
+  const { target, height, previous, reward, transactionCount, feesAtoms } = work;
+  return { header: scryptBlockHeader(work, coinbase), body: scryptBlockBody(work, coinbase), target, height, previous, address, reward, transactionCount, feesAtoms };
+}
+
+export function scryptProofValue(header) {
+  const digest = scryptSync(header, header, 32, { N: 1024, r: 1, p: 1, maxmem: 2 * 1024 * 1024 });
+  return BigInt('0x' + digest.reverse().toString('hex'));
+}
+
 export function solveScryptCandidate(work, nonce) {
   integer(nonce, 0xffffffff);
   const header = Buffer.from(work.header); header.writeUInt32LE(nonce, 76);
   // One submitted candidate is independently verified; this is never a CPU search.
-  const digest = scryptSync(header, header, 32, { N: 1024, r: 1, p: 1, maxmem: 2 * 1024 * 1024 });
-  if (BigInt('0x' + Buffer.from(digest).reverse().toString('hex')) > BigInt('0x' + work.target)) fail('The submitted Scrypt proof does not meet this job target.');
+  if (scryptProofValue(header) > BigInt('0x' + work.target)) fail('The submitted Scrypt proof does not meet this job target.');
   return { block: Buffer.concat([header, work.body]).toString('hex'), hash: sha256d(header).reverse().toString('hex') };
 }

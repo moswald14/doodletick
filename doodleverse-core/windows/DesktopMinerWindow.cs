@@ -47,6 +47,7 @@ namespace DoodleverseMiner
             {
                 case "DVC_MINER_STATUS waiting-sync": return "Waiting for Keeper to finish syncing…";
                 case "DVC_MINER_STATUS waiting-peers": return "Waiting for a peer…";
+                case "DVC_MINER_STATUS waiting-pool": return "Waiting for work from the LAN DVC pool…";
                 case "DVC_MINER_STATUS mining": return "Mining. Use Stop to finish.";
                 default: return null;
             }
@@ -60,10 +61,16 @@ namespace DoodleverseMiner
         private readonly TextBox address = new TextBox();
         private readonly ComboBox network = new ComboBox();
         private readonly NumericUpDown keeperPort = new NumericUpDown();
+        private readonly ComboBox workSource = new ComboBox();
+        private readonly TextBox poolEndpoint = new TextBox { Width = 156, MaxLength = 21, AccessibleName = "LAN pool IP address and port" };
+        private readonly TextBox poolWorker = new TextBox { Width = 126, MaxLength = 64, AccessibleName = "Pool worker name" };
+        private readonly TextBox poolPassword = new TextBox { Width = 156, MaxLength = 128, UseSystemPasswordChar = true, AccessibleName = "Pool worker password" };
+        private readonly FlowLayoutPanel poolFields = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, WrapContents = true, Visible = false };
         private readonly ComboBox engine = new ComboBox();
         private readonly ComboBox batch = new ComboBox();
         private readonly NumericUpDown cpuThreads = new NumericUpDown();
         private readonly CheckBox once = new CheckBox { Text = "Stop after one accepted block", AutoSize = true };
+        private readonly CheckBox intaglio = new CheckBox { Text = "Share art seeds with Intaglio", AutoSize = true };
         private readonly Button open = new Button { Text = "&Open wallet backup…", AutoSize = true, AccessibleName = "Open wallet backup" };
         private readonly Button wallets = new Button { Text = "&Wallet Manager…", AutoSize = true };
         private readonly Button receive = new Button { Text = "&Receive DVC", AutoSize = true };
@@ -79,6 +86,8 @@ namespace DoodleverseMiner
         private readonly Label walletBalanceDetail = new Label { AutoSize = true, Margin = new Padding(0, 0, 0, 3) };
         private readonly Label status = new Label { AutoSize = true, Padding = new Padding(0, 8, 0, 8) };
         private readonly Label keeperStatus = new Label { AutoSize = true, Text = "Checking local Keeper…", MaximumSize = new Size(570, 0) };
+        private readonly Button saveDefault = new Button { Text = "Save as &default", AutoSize = true };
+        private readonly Button loadDefault = new Button { Text = "&Load default", AutoSize = true };
         private readonly Button updates = new Button { Text = "Check for &updates", AutoSize = true };
         private readonly Label updateStatus = new Label { AutoSize = true, Margin = new Padding(6, 7, 0, 0) };
         private readonly TextBox log = new TextBox();
@@ -101,6 +110,8 @@ namespace DoodleverseMiner
         private string keeperBundleFolder;
         private int keeperCheck;
         private bool importing, preparingMiner, stopRequested, closeWhenStopped, checkingUpdate, installingUpdate;
+
+        private bool UsesLanPool { get { return workSource.SelectedIndex == 1; } }
 
         internal MinerWindow()
         {
@@ -145,6 +156,11 @@ namespace DoodleverseMiner
             keeperPort.Value = DesktopKeeperStartup.DefaultPort;
             keeperPort.Width = 93;
             keeperPort.AccessibleName = "Local Keeper port";
+            workSource.DropDownStyle = ComboBoxStyle.DropDownList;
+            workSource.AccessibleName = "Mining work source";
+            workSource.Items.AddRange(new object[] { "Local Keeper", "LAN Stratum pool" });
+            workSource.SelectedIndex = 0;
+            workSource.Width = 145;
             engine.DropDownStyle = ComboBoxStyle.DropDownList;
             engine.AccessibleName = "Mining engine";
             engine.Items.AddRange(new object[] { "GPU", "GPU + CPU", "CPU only" });
@@ -171,8 +187,12 @@ namespace DoodleverseMiner
 
             var options = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, WrapContents = true };
             options.Controls.Add(ControlGroup("Network", network));
-            options.Controls.Add(ControlGroup("Keeper port", keeperPort));
+            options.Controls.Add(ControlGroup("Work source", workSource));
+            options.Controls.Add(ControlGroup("Local Keeper port", keeperPort));
             options.Controls.Add(chooseKeeper);
+            poolFields.Controls.Add(ControlGroup("Pool address and port", poolEndpoint));
+            poolFields.Controls.Add(ControlGroup("Worker", poolWorker));
+            poolFields.Controls.Add(ControlGroup("Worker password", poolPassword));
             var hardware = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, WrapContents = true };
             hardware.Controls.Add(ControlGroup("Engine", engine));
             hardware.Controls.Add(ControlGroup("GPU cards", chooseGpus));
@@ -205,8 +225,10 @@ namespace DoodleverseMiner
             actions.Controls.Add(stop);
             actions.Controls.Add(benchmark);
             actions.Controls.Add(once);
+            actions.Controls.Add(intaglio);
             stop.MinimumSize = benchmark.MinimumSize = new Size(88, 40);
             once.Margin = new Padding(9, 13, 3, 3);
+            intaglio.Margin = once.Margin;
 
             log.Multiline = true;
             log.ReadOnly = true;
@@ -218,24 +240,25 @@ namespace DoodleverseMiner
             log.AccessibleName = "Miner output and errors";
 
             var updateControls = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, WrapContents = true };
-            updateControls.Controls.AddRange(new Control[] { updates, updateStatus });
+            updateControls.Controls.AddRange(new Control[] { saveDefault, loadDefault, updates, updateStatus });
             updateStatus.ForeColor = Color.FromArgb(78, 62, 87);
-            var body = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 11, Padding = new Padding(15) };
+            var body = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 12, Padding = new Padding(15) };
             body.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            for (int index = 0; index < 9; index++) body.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            for (int index = 0; index < 10; index++) body.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             body.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             body.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             body.Controls.Add(payout, 0, 0);
             body.Controls.Add(walletTools, 0, 1);
             body.Controls.Add(walletBalancePanel, 0, 2);
             body.Controls.Add(options, 0, 3);
-            body.Controls.Add(hardware, 0, 4);
-            body.Controls.Add(keeperStatus, 0, 5);
-            body.Controls.Add(actions, 0, 6);
-            body.Controls.Add(status, 0, 7);
-            body.Controls.Add(new Label { Text = "Miner output", AutoSize = true, Font = new Font(Font, FontStyle.Bold) }, 0, 8);
-            body.Controls.Add(log, 0, 9);
-            body.Controls.Add(updateControls, 0, 10);
+            body.Controls.Add(poolFields, 0, 4);
+            body.Controls.Add(hardware, 0, 5);
+            body.Controls.Add(keeperStatus, 0, 6);
+            body.Controls.Add(actions, 0, 7);
+            body.Controls.Add(status, 0, 8);
+            body.Controls.Add(new Label { Text = "Miner output", AutoSize = true, Font = new Font(Font, FontStyle.Bold) }, 0, 9);
+            body.Controls.Add(log, 0, 10);
+            body.Controls.Add(updateControls, 0, 11);
             var root = new TableLayoutPanel { ColumnCount = 1, RowCount = 2, Dock = DockStyle.Fill };
             root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -250,16 +273,25 @@ namespace DoodleverseMiner
             send.Click += (sender, args) => OpenDvcWallet("send");
             paperMaker.Click += (sender, args) => OpenPaperMaker();
             chooseKeeper.Click += ChooseKeeperFolder;
+            saveDefault.Click += (sender, args) => SaveMiningDefaults();
+            loadDefault.Click += (sender, args) => RestoreMiningDefaults(true);
             updates.Click += (sender, args) => CheckForUpdates(true);
             Shown += async (sender, args) => {
                 CheckForUpdates(false);
-                await CheckKeeperAsync((Network)network.SelectedItem, (int)keeperPort.Value);
+                if (!UsesLanPool) await CheckKeeperAsync((Network)network.SelectedItem, (int)keeperPort.Value);
             };
             start.Click += (sender, args) => StartMiner(false);
             benchmark.Click += (sender, args) => StartMiner(true);
             chooseGpus.Click += (sender, args) => ChooseGpuCards();
             activity.Click += (sender, args) => OpenGpuActivity();
             engine.SelectedIndexChanged += (sender, args) => UpdateControls();
+            workSource.SelectedIndexChanged += (sender, args) => {
+                poolFields.Visible = UsesLanPool;
+                KeeperSelectionChanged(sender, args);
+                UpdateControls();
+            };
+            poolEndpoint.TextChanged += (sender, args) => poolPassword.Clear();
+            poolWorker.TextChanged += (sender, args) => poolPassword.Clear();
             stop.Click += (sender, args) => RequestStop();
             stopTimer.Tick += (sender, args) => {
                 stopTimer.Stop();
@@ -283,8 +315,9 @@ namespace DoodleverseMiner
             catch (InvalidDataException) { keeperStatus.Text = "Use Choose Keeper to set the local Keeper folder again."; }
             catch (IOException) { keeperStatus.Text = "Use Choose Keeper to set the local Keeper folder again."; }
             catch (UnauthorizedAccessException) { keeperStatus.Text = "Use Choose Keeper to set the local Keeper folder again."; }
-            ResetWalletBalance(this, EventArgs.Empty);
             status.Text = "Ready. Enter a payout address or choose one in Wallet Manager.";
+            RestoreMiningDefaults(false);
+            ResetWalletBalance(this, EventArgs.Empty);
             UpdateGpuSelectionLabel();
             UpdateControls();
         }
@@ -301,13 +334,80 @@ namespace DoodleverseMiner
         private void UpdateControls()
         {
             bool idle = miner == null && !importing && !installingUpdate && !preparingMiner;
-            address.Enabled = network.Enabled = keeperPort.Enabled = engine.Enabled = once.Enabled = idle;
+            address.Enabled = network.Enabled = keeperPort.Enabled = engine.Enabled = once.Enabled = intaglio.Enabled = idle;
+            workSource.Enabled = poolEndpoint.Enabled = poolWorker.Enabled = poolPassword.Enabled = idle;
+            saveDefault.Enabled = loadDefault.Enabled = idle;
             chooseGpus.Enabled = batch.Enabled = idle && (MiningEngine)engine.SelectedIndex != MiningEngine.Cpu;
             cpuThreads.Enabled = idle && (MiningEngine)engine.SelectedIndex != MiningEngine.Gpu;
             open.Enabled = wallets.Enabled = start.Enabled = benchmark.Enabled = chooseKeeper.Enabled = idle;
             stop.Enabled = (miner != null && !stopRequested) || (miningCheck != null && !miningCheck.IsCancellationRequested);
             updates.Enabled = !checkingUpdate;
             send.Enabled = receive.Enabled = !installingUpdate;
+        }
+
+        private void SaveMiningDefaults()
+        {
+            if (!saveDefault.Enabled) return;
+            try
+            {
+                var defaults = new MiningDefaults {
+                    WorkSource = UsesLanPool ? MiningDefaults.PoolSource : MiningDefaults.KeeperSource,
+                    Network = ((Network)network.SelectedItem).Id,
+                    Address = address.Text.Trim(),
+                    KeeperPort = (int)keeperPort.Value,
+                    PoolEndpoint = UsesLanPool ? poolEndpoint.Text.Trim() : null,
+                    Worker = UsesLanPool ? poolWorker.Text.Trim() : null,
+                    Engine = ((MiningEngine)engine.SelectedIndex).ToString().ToLowerInvariant(),
+                    GpuBatch = MinerCommand.Batches[batch.SelectedIndex],
+                    CpuThreads = (int)cpuThreads.Value,
+                    GpuCards = selectedGpuCards,
+                    Intaglio = intaglio.Checked
+                };
+                MiningDefaultsStore.OnThisPc().Save(defaults, UsesLanPool ? poolPassword.Text : null);
+                status.Text = UsesLanPool && poolPassword.TextLength == 0
+                    ? "Defaults saved. Enter the pool worker password before mining."
+                    : "Mining defaults saved for this Windows user.";
+            }
+            catch (InvalidDataException error) { status.Text = error.Message; }
+            catch (IOException) { status.Text = "Windows could not save these mining defaults."; }
+            catch (UnauthorizedAccessException) { status.Text = "Windows could not save these mining defaults."; }
+            catch (System.Security.Cryptography.CryptographicException)
+            {
+                status.Text = "Windows could not protect the pool password. Clear it to save the public settings.";
+            }
+        }
+
+        private void RestoreMiningDefaults(bool requested)
+        {
+            try
+            {
+                var defaults = MiningDefaultsStore.OnThisPc().Load();
+                if (defaults == null)
+                {
+                    if (requested) status.Text = "Save your current mining settings to create a default.";
+                    return;
+                }
+                workSource.SelectedIndex = defaults.UsesPool ? 1 : 0;
+                network.SelectedItem = Network.Find(defaults.Network);
+                address.Text = defaults.Address;
+                keeperPort.Value = defaults.KeeperPort;
+                poolEndpoint.Text = defaults.UsesPool ? defaults.PoolEndpoint : String.Empty;
+                poolWorker.Text = defaults.UsesPool ? defaults.Worker : String.Empty;
+                poolPassword.Text = defaults.WorkerPassword ?? String.Empty;
+                engine.SelectedIndex = (int)(MiningEngine)Enum.Parse(typeof(MiningEngine), defaults.Engine, true);
+                batch.SelectedIndex = Array.IndexOf(MinerCommand.Batches, defaults.GpuBatch);
+                cpuThreads.Value = defaults.CpuThreads;
+                selectedGpuCards = defaults.GpuCards;
+                intaglio.Checked = defaults.Intaglio;
+                UpdateGpuSelectionLabel();
+                UpdateControls();
+                status.Text = defaults.UsesPool && defaults.WorkerPassword == null
+                    ? "Pool defaults loaded. Enter the worker password before mining."
+                    : "Mining defaults loaded. Select MINE NOW when ready.";
+            }
+            catch (InvalidDataException error) { status.Text = error.Message; }
+            catch (IOException) { status.Text = "Windows could not read the saved mining defaults."; }
+            catch (UnauthorizedAccessException) { status.Text = "Windows could not read the saved mining defaults."; }
         }
 
         private void ChooseGpuCards()
@@ -459,7 +559,9 @@ namespace DoodleverseMiner
         private void KeeperSelectionChanged(object sender, EventArgs args)
         {
             keeperCheck++;
-            keeperStatus.Text = "Keeper will be checked before mining.";
+            keeperStatus.Text = UsesLanPool
+                ? "Mining uses your LAN pool. Wallet tools use local Keeper."
+                : "Keeper will be checked before mining.";
         }
 
         private async void ChooseKeeperFolder(object sender, EventArgs args)
@@ -617,10 +719,12 @@ namespace DoodleverseMiner
                 var selected = (Network)network.SelectedItem;
                 var selectedEngine = (MiningEngine)engine.SelectedIndex;
                 int port = (int)keeperPort.Value;
+                var pool = !checkOnly && UsesLanPool
+                    ? new LanStratumSettings(poolEndpoint.Text.Trim(), poolWorker.Text.Trim(), poolPassword.Text) : null;
                 var command = MinerCommand.Create(AppDomain.CurrentDomain.BaseDirectory, selected, address.Text.Trim(),
                     port, MinerCommand.Batches[batch.SelectedIndex], checkOnly, once.Checked, selectedEngine, (int)cpuThreads.Value,
-                    selectedGpuCards);
-                if (!checkOnly)
+                    selectedGpuCards, intaglio.Checked, pool);
+                if (!checkOnly && pool == null)
                 {
                     miningCheck = CancellationTokenSource.CreateLinkedTokenSource(keeperLifetime.Token);
                     UpdateControls();
@@ -636,7 +740,7 @@ namespace DoodleverseMiner
                     miningCheck = null;
                     keeperStatus.Text = "Local Keeper connected.";
                 }
-                status.Text = checkOnly ? "Checking hardware…" : "Requesting work from Keeper…";
+                status.Text = checkOnly ? "Checking hardware…" : pool == null ? "Requesting work from Keeper…" : "Connecting to your LAN DVC pool…";
                 AppendLog(checkOnly ? "Starting the offline " + engine.Text + " check." : "Starting Scrypt on the " + selected.Label + ".");
                 child = Process.Start(command);
                 if (child == null) throw new InvalidOperationException();

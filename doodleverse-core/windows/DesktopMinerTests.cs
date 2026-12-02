@@ -120,9 +120,10 @@ namespace DoodleverseMiner
                     hybrid.Arguments.Contains("--allow-net=127.0.0.1") && !hybrid.Arguments.Contains("--allow-run"),
                     "Automatic hybrid mode must keep its selected batch and workers.");
                 var hybridCheck = MinerCommand.Create(root, null, null, 0, 2048, true, false, MiningEngine.Hybrid, 4,
-                    new[] { FirstGpu, SecondGpu });
+                    new[] { FirstGpu, SecondGpu }, shareIntaglioEntropy: true);
                 Require(hybridCheck.Arguments.Contains("--engine hybrid --batch 2048 --gpu-devices " + FirstGpu + "," + SecondGpu + " --cpu-threads 4") &&
-                    !hybridCheck.Arguments.Contains("--allow-net"), "The offline hybrid check must use both chosen GPUs and the CPU workers.");
+                    !hybridCheck.Arguments.Contains("--allow-net") && !hybridCheck.Arguments.Contains("--intaglio-entropy"),
+                    "The offline hybrid check must use both chosen GPUs and the CPU workers without starting the Intaglio link.");
                 foreach (string invalid in new[] { "", null, FirstGpu.ToUpperInvariant(), FirstGpu + "\n", FirstGpu + ",--help", "\"--allow-all\"" })
                     Reject(() => MinerCommand.Create(root, null, null, 0, 256, true, false, gpuCardIds: new[] { invalid }));
                 var tooMany = new string[MinerCommand.MaxGpuCards + 1];
@@ -131,6 +132,26 @@ namespace DoodleverseMiner
                 Reject(() => MinerCommand.Create(root, null, null, 0, 256, true, false, gpuCardIds: tooMany));
                 Reject(() => MinerCommand.Create(root, null, null, 0, 1024, true, false, MiningEngine.Hybrid, 9));
                 var mine = MinerCommand.Create(root, Network.Find("regtest"), LocalAddress, 4329, 128, false, true);
+                Require(!mine.Arguments.Contains("--intaglio-entropy"), "Sharing art seeds must be off by default.");
+                var share = MinerCommand.Create(root, Network.Find("regtest"), LocalAddress, 4329, 128, false, true,
+                    shareIntaglioEntropy: true);
+                Require(share.Arguments.Contains("--intaglio-entropy") && share.Arguments.Contains("--allow-net=127.0.0.1"),
+                    "The art link should opt into the local feed for a real run.");
+                string simulatedPassword = "fixture-password-for-pool";
+                var pool = new LanStratumSettings("10.0.0.199:39474", "fixture-worker", simulatedPassword);
+                var lan = MinerCommand.Create(root, Network.Find("regtest"), LocalAddress, 0, 128, false, true,
+                    shareIntaglioEntropy: true, pool: pool);
+                Require(lan.Arguments.Contains("--stratum 10.0.0.199:39474 --worker fixture-worker") &&
+                    lan.Arguments.Contains("--allow-net=127.0.0.1,10.0.0.199:39474") &&
+                    lan.Arguments.Contains("--allow-env=DVC_STRATUM_PASSWORD") &&
+                    lan.Arguments.Contains("--intaglio-entropy") && !lan.Arguments.Contains("--keeper") &&
+                    !lan.Arguments.Contains(simulatedPassword) && lan.EnvironmentVariables[LanStratumSettings.PasswordVariable] == simulatedPassword,
+                    "LAN mining must use the scoped pool and keep its credentials out of argv.");
+                var poolBench = MinerCommand.Create(root, null, null, 0, 128, true, false, pool: pool);
+                Require(!poolBench.Arguments.Contains("--stratum") && !poolBench.Arguments.Contains("--allow-net") &&
+                    poolBench.EnvironmentVariables[LanStratumSettings.PasswordVariable] == null, "Hardware checks must stay offline.");
+                Reject(() => new LanStratumSettings("132.226.48.187:39474", "fixture-worker", simulatedPassword));
+                Reject(() => new LanStratumSettings("10.0.0.199:39474", "fixture-worker --help", simulatedPassword));
                 mine.EnvironmentVariables["DVC_TEST_SELECTED_GPUS"] = "0";
                 var selected = MinerCommand.Create(root, Network.Find("regtest"), LocalAddress, 4329, 128, false, true,
                     gpuCardIds: new[] { FirstGpu, SecondGpu, FirstGpu });
@@ -354,6 +375,64 @@ namespace DoodleverseMiner
                 Require(icon != null && ShowsMushroom(icon), "Windows must find the mushroom icon in the executable.");
         }
 
+        private static void CheckMiningDefaults()
+        {
+            string root = Path.Combine(Path.GetTempPath(), "DVC Mining Defaults Fixture " + Guid.NewGuid().ToString("N"));
+            string file = Path.Combine(root, "mining-defaults.json");
+            var store = new MiningDefaultsStore(file);
+            const string testPassword = "synthetic-fixture-worker-password";
+            const string endpoint = "192.168.71.20:39474";
+            const string worker = "disposable-worker";
+            try
+            {
+                Require(store.Load() == null && !Directory.Exists(root), "A fresh miner must start without any saved profile.");
+                var defaults = new MiningDefaults {
+                    WorkSource = MiningDefaults.PoolSource, Network = "main", Address = MainAddress, KeeperPort = 4329,
+                    PoolEndpoint = endpoint, Worker = worker, Engine = "hybrid", GpuBatch = 512, CpuThreads = 2,
+                    GpuCards = new[] { FirstGpu, SecondGpu }, Intaglio = true,
+                    WorkerPassword = testPassword
+                };
+                store.Save(defaults, testPassword);
+                string saved = File.ReadAllText(file);
+                Require(saved.Contains("\"protectedWorkerPassword\"") && !saved.Contains(testPassword),
+                    "The defaults file must contain only a protected copy of the worker password.");
+                var restored = new MiningDefaultsStore(file).Load();
+                Require(restored.UsesPool && restored.Worker == worker && restored.PoolEndpoint == endpoint &&
+                    restored.Network == "main" && restored.Address == MainAddress && restored.KeeperPort == 4329 &&
+                    restored.Engine == "hybrid" && restored.GpuBatch == 512 && restored.CpuThreads == 2 && restored.Intaglio &&
+                    String.Join(",", restored.GpuCards) == FirstGpu + "," + SecondGpu && restored.WorkerPassword == testPassword,
+                    "Pool, wallet, Intaglio, and engine settings should survive reopening under the same Windows user.");
+
+                File.WriteAllText(file, saved.Replace(worker, "another-worker"), new UTF8Encoding(false));
+                var moved = store.Load();
+                Require(moved.UsesPool && moved.Worker == "another-worker" && moved.Address == MainAddress &&
+                    moved.Intaglio && moved.WorkerPassword == null, "Public prefills should still load when the password cannot be restored.");
+
+                defaults.Address = LocalAddress;
+                string before = File.ReadAllText(file);
+                Reject(() => store.Save(defaults, testPassword));
+                Require(File.ReadAllText(file) == before, "An invalid payout must not overwrite existing defaults.");
+                defaults.Address = MainAddress;
+                store.Save(defaults, null);
+                var publicOnly = store.Load();
+                Require(publicOnly.UsesPool && publicOnly.PoolEndpoint == endpoint && publicOnly.Worker == worker &&
+                    publicOnly.WorkerPassword == null && !File.ReadAllText(file).Contains("\"protectedWorkerPassword\""),
+                    "Saving public pool defaults alone must remain possible.");
+
+                defaults.WorkSource = MiningDefaults.KeeperSource;
+                defaults.Address = String.Empty;
+                store.Save(defaults, testPassword);
+                var local = store.Load();
+                Require(!local.UsesPool && local.Address == String.Empty && local.WorkerPassword == null &&
+                    !File.ReadAllText(file).Contains("\"protectedWorkerPassword\""), "Selecting Keeper should leave no saved pool credential in the profile.");
+            }
+            finally
+            {
+                File.Delete(file);
+                if (Directory.Exists(root)) Directory.Delete(root);
+            }
+        }
+
         private static string WalletTotal(PayoutAddress payout, string matured, string immature)
         {
             string amounts = "\"confirmedAtoms\":\"" + matured + "\",\"immatureAtoms\":\"" + immature + "\"";
@@ -512,6 +591,8 @@ namespace DoodleverseMiner
             Console.WriteLine("Passed wallet backup metadata and address checks.");
             CheckWalletCatalog();
             Console.WriteLine("Passed wallet catalog persistence, concurrent updates, and mobile address export checks.");
+            CheckMiningDefaults();
+            Console.WriteLine("Passed mining defaults, CurrentUser password protection, and public prefill recovery checks.");
             CheckApplicationIcon();
             Console.WriteLine("Passed embedded Windows executable and form icon checks.");
             CheckWalletBalance();

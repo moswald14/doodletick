@@ -75,7 +75,8 @@ test('Direct3D devices take concurrent, disjoint batches and can return the fina
   const final = nonceLimit - 1, start = nonceLimit - 260;
   fixed.writeUInt32LE(final, 76);
   const target = scryptSync(fixed, fixed, 32, { N: 1024, r: 1, p: 1 }).reverse().toString('hex');
-  const round = f.mine({ header: source, target, startNonce: start, maxCandidates: 1000 });
+  const samples = [];
+  const round = f.mine({ header: source, target, startNonce: start, maxCandidates: 1000, onSearchedNonce: nonce => samples.push(nonce) });
   const [first, second] = await Promise.all([f.request(0), f.request(1)]);
   assert.deepEqual([first, second].map(item => [item.id, item.start, item.count]), [[ids[0], start, 128], [ids[1], start + 128, 128]]);
   assert.ok(f.requests.every(item => item.header === Buffer.from(header).toString('hex') && item.target === target));
@@ -90,6 +91,7 @@ test('Direct3D devices take concurrent, disjoint batches and can return the fina
     status: 'found', nonce: final, backend: 'direct3d', attempts: 260, elapsedMs: 0, gpuDevicesCompleted: 2,
   });
   assert.equal(f.requests.length, 3);
+  assert.deepEqual(samples.sort((a, b) => a - b), [start, start + 128, start + 256]);
 });
 
 test('card workers persist and a late result from a winning round is drained before the next header', { timeout: 4000 }, async t => {

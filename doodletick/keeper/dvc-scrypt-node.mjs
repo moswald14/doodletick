@@ -46,18 +46,20 @@ export function createCoreRpc({ url, cookieFile, fetcher = fetch }) {
   };
 }
 
+export async function verifyScryptCoreIdentity(rpc, network) {
+  if (!rpc) throw failure('Start the matching Doodleverse Core node and configure its local connection first.');
+  const [chain, genesis, info] = await Promise.all([rpc('getblockchaininfo'), rpc('getblockhash', [0]), rpc('getnetworkinfo')]);
+  if (!SCRYPT_NETWORKS[network]?.enabled || chain?.chain !== network || genesis !== SCRYPT_NETWORKS[network].genesis || !/^\/DoodleverseCore:/.test(info?.subversion || '')) throw failure('The connected node is not the pinned Doodleverse network.');
+  if (!Number.isSafeInteger(chain.blocks) || chain.blocks < 0 || !Number.isSafeInteger(info.connections) || info.connections < 0) throw failure('The node returned invalid network information.');
+  return { chain, info };
+}
+
 export function createScryptBridge({ rpc, network = 'regtest', now = Date.now, maxJobs = 64 } = {}) {
   if (!SCRYPT_NETWORKS[network]?.enabled) throw failure('Select a network enabled by this Doodleverse release.');
   if (!Number.isInteger(maxJobs) || maxJobs < 1 || maxJobs > 128) throw failure('Invalid job capacity.');
   const jobs = new Map();
   const prune = () => { for (const [id, job] of jobs) if (job.expires <= now()) jobs.delete(id); };
-  async function identity() {
-    if (!rpc) throw failure('Start the matching Doodleverse Core node and configure its local connection first.');
-    const [chain, genesis, info] = await Promise.all([rpc('getblockchaininfo'), rpc('getblockhash', [0]), rpc('getnetworkinfo')]);
-    if (chain?.chain !== network || genesis !== SCRYPT_NETWORKS[network].genesis || !/^\/DoodleverseCore:/.test(info?.subversion || '')) throw failure('The connected node is not the pinned Doodleverse network.');
-    if (!Number.isSafeInteger(chain.blocks) || chain.blocks < 0 || !Number.isSafeInteger(info.connections) || info.connections < 0) throw failure('The node returned invalid network information.');
-    return { chain, info };
-  }
+  const identity = () => verifyScryptCoreIdentity(rpc, network);
   return {
     async status() {
       if (!rpc) return { connected: false, network, experimental: true, mainnetEnabled: false, message: 'No Core node connected. Enable the bundled node in app options or start the Windows miner.' };

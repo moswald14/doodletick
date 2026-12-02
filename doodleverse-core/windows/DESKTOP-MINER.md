@@ -15,6 +15,14 @@ The updated Windows Keeper uses the Oracle public peer by default and refreshes 
 
 **GPU activity** opens a small floating window. It shows live 3D and Compute engine use from Windows and the miner’s dedicated video memory when the driver reports it. The graph includes the miner and its GPU workers during a run. Clear **Miner only while running** to see other apps' activity alongside it.
 
+Select **Share art seeds with Intaglio** before **MINE NOW** to use a sampled rejected proof in Intaglio Studio on the same PC. In Intaglio’s Photo Dither tool, choose the miner source while the run is active. The local link opens only for the selected mining run. The samples are for procedural art.
+
+For a Doodleverse Solo Pool on your own LAN, choose **Work source → LAN Stratum pool**. Enter the pool’s private IPv4 address and TCP port, worker name and dedicated password. The miner checks the pool’s network and coinbase payout against the address you entered before searching. In this mode the Pi can build jobs while your Windows GPU computes proofs. Wallet balances and wallet tools still use local Keeper.
+
+If the pool restarts during a mining run, the miner waits until the same pool is ready, checks the payout again, and resumes with fresh work. The Intaglio link stays open during the wait. Use **Stop** to cancel the run at any time.
+
+Choose **Save as default** to restore your work source, payout, hardware, and Intaglio choice each time the miner opens. Windows protects the saved pool password for your account. **Load default** restores the saved settings during the current session. If Windows cannot open the saved password, enter it again. Every run starts with **MINE NOW**.
+
 ## Updates
 
 The miner checks its official GitHub releases at startup. Use **Check for updates** for an immediate check. When setup is available, choose whether to download it. The miner checks its size and SHA-256 against GitHub before opening setup. Finish any mining run before updating. Setup provides a current-user install and an entry under **Settings → Apps → Installed apps**. Update the Windows Keeper separately by extracting the matching Keeper ZIP and choosing its launcher.
@@ -44,8 +52,8 @@ Build on Windows with the .NET Framework compiler, a Visual Studio C++ toolchain
 ```powershell
 .\doodleverse-core\windows\Build-Native-Gpu.ps1 -Output .\dist\desktop\Doodleverse-Gpu.exe
 .\doodleverse-core\windows\Build-Miner-Gui.ps1 -Test -WebView2Package $webView2Package -Output .\dist\desktop\Doodleverse-Miner.exe
-python .\doodleverse-core\windows\package-desktop-miner.py --version 0.19.14b --build .\dist\desktop --deno-input $denoInput --output .\dist\windows-0.19.14b
-.\doodleverse-core\windows\installer\Build-Installer.ps1 -Version 0.19.14b -Package .\dist\windows-0.19.14b\Doodleverse-Miner-0.19.14b-win-x64.zip -Output .\dist\windows-0.19.14b\Doodleverse-Miner-0.19.14b-win-x64-setup.exe
+python .\doodleverse-core\windows\package-desktop-miner.py --version 0.19.15b --build .\dist\desktop --deno-input $denoInput --output .\dist\windows-0.19.15b
+.\doodleverse-core\windows\installer\Build-Installer.ps1 -Version 0.19.15b -Package .\dist\windows-0.19.15b\Doodleverse-Miner-0.19.15b-win-x64.zip -Output .\dist\windows-0.19.15b\Doodleverse-Miner-0.19.15b-win-x64-setup.exe
 ```
 
 The optional `-Test` checks Keeper startup, the embedded icon, public balance lookups, address import and export, the wallet catalog, GPU counters, the miner process, and update verification with disposable fixtures. Keep the portable bundle’s relative paths intact. See the [command-line guide](COMMAND-LINE.md).

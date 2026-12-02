@@ -14,7 +14,9 @@ if not exist "%runtime%" (
   exit /b 1
 )
 pushd "%~dp0" || exit /b 1
-if /I "%~1"=="--benchmark" (
+if /I "%~1"=="--stratum" (
+  "%runtime%" run --no-config --no-lock --no-prompt --cached-only --allow-run=./runtime/deno.exe doodleverse-core/windows/launch-dvc-stratum.mjs %*
+) else if /I "%~1"=="--benchmark" (
   "%runtime%" run --unstable-webgpu --no-config --no-lock --no-prompt --cached-only --allow-read="%worker%" --allow-run=./Doodleverse-Gpu.exe "%miner%" %*
 ) else (
   "%runtime%" run --unstable-webgpu --no-config --no-lock --no-prompt --cached-only --allow-net=127.0.0.1 --allow-read="%worker%" --allow-run=./Doodleverse-Gpu.exe "%miner%" %*

@@ -139,7 +139,7 @@ export function createDesktopGpuSession(devices, batchSize, { spawnWorker = spaw
   function checkHealth() { if (failure) throw failure; }
 
   async function mine({ header, target, signal, startNonce, maxCandidates = GPU_ROUND_CANDIDATES,
-    maxSeconds = MAX_SECONDS, onProgress = () => {} }) {
+    maxSeconds = MAX_SECONDS, onProgress = () => {}, onSearchedNonce }) {
     if (closed || busy) throw Error('The Direct3D GPU session is closed or already mining.');
     if (!(header instanceof Uint8Array) || header.length !== 80) throw Error('Scrypt work needs an 80-byte block header.');
     if (typeof target !== 'string' || !/^[0-9a-f]{64}$/.test(target) || /^0+$/.test(target)) {
@@ -192,6 +192,8 @@ export function createDesktopGpuSession(devices, batchSize, { spawnWorker = spaw
         if (!active()) return;
         attempts += count;
         completed.add(card.id);
+        if (nonce !== start) onSearchedNonce?.(start);
+        else if (count > 1) onSearchedNonce?.(start + 1);
         if (nonce === null) { progress(); continue; }
 
         const candidate = encodeScryptHeaderNonce(fixedHeader, nonce);

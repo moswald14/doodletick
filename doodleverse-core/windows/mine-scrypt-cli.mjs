@@ -1,14 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import { DVC_SCRYPT_CLI_BATCHES, createScryptGpuSession } from '../../keeper/public/dvc-scrypt-miner.mjs';
-import { SCRYPT_NETWORKS } from '../../keeper/dvc-scrypt-protocol.mjs';
+import { addressScript, SCRYPT_NETWORKS } from '../../keeper/dvc-scrypt-protocol.mjs';
 import { DESKTOP_GPU_BACKEND, GPU_ROUND_CANDIDATES, checkDesktopGpuDevices, createDesktopGpuSession } from './desktop-gpu-round.mjs';
 import { CPU_WORKER_CANDIDATES, DEFAULT_CPU_THREADS, MAX_CPU_THREADS, mineScryptCpu } from './scrypt-cpu-round.mjs';
+import { startIntaglioFeed } from './intaglio-feed.mjs';
+import { isLocalDvcStratumHost, openDvcStratum } from './dvc-stratum-client.mjs';
 
 const DEFAULT_KEEPER = 'http://127.0.0.1:4329';
+const POOL_SECRET = 'DVC_STRATUM_PASSWORD';
 const REQUEST_TIMEOUT = 12000;
 const REPLY_LIMIT = 8192;
 const RETRY_MS = 2000;
 const MAX_WAIT_SECONDS = 10;
+const POOL_RETRY_ERRORS = new Set(['DVC_STRATUM_CONNECTION', 'DVC_STRATUM_WAIT']);
 const JOB_WAIT = Symbol('keeper-job-wait');
 const WAIT_REASONS = new Map([
   ['syncing', { state: 'waiting-sync', message: 'Waiting for Keeper to finish syncing.' }],
@@ -26,18 +30,24 @@ const CPU_THREADS_ERROR = 'Choose a whole number from 1 to ' + MAX_CPU_THREADS +
 const values = new Map([
   ['--network', 'network'], ['--address', 'address'], ['--keeper', 'keeper'], ['--batch', 'batchSize'],
   ['--engine', 'engine'], ['--cpu-threads', 'cpuThreads'], ['--gpu-devices', 'gpuDevices'],
+  ['--stratum', 'stratum'], ['--worker', 'worker'],
 ]);
 const switches = new Map([
   ['--benchmark', 'benchmark'], ['--once', 'once'], ['--stop-on-stdin', 'stopOnStdin'],
+  ['--intaglio-entropy', 'intaglioEntropy'],
   ['--status-lines', 'statusLines'], ['--help', 'help'], ['-h', 'help'],
 ]);
 
 const helpText = `Doodleverse Scrypt command-line miner
 
 Mine to a public address
-  --network main|test|regtest --address ADDRESS [--once]
+  --network main|test|regtest --address ADDRESS [--once] [--intaglio-entropy]
   [--keeper http://127.0.0.1:PORT] [--engine gpu|cpu|hybrid]
   [--batch ${GPU_BATCHES}] [--gpu-devices ID[,ID...]] [--cpu-threads 1-${MAX_CPU_THREADS}]
+
+Connect to your DVC LAN pool
+  --stratum PRIVATE_IPV4:PORT --worker NAME --network main|test|regtest --address ADDRESS
+  Set ${POOL_SECRET} for this process.
 
 Benchmark offline
   --benchmark [--engine gpu|cpu|hybrid] [--batch ${GPU_BATCHES}]
@@ -50,12 +60,28 @@ GPU modes use one WebGPU adapter by default.
 Use Ctrl+C to stop. A benchmark runs for up to 30 seconds.
 Use --stop-on-stdin to let a launcher stop the miner by closing its input pipe.
 Use --status-lines to send mining status changes to a launcher.
+Use --intaglio-entropy to share rejected Scrypt proofs with Intaglio on this PC for artwork.
 `;
 
 function keeperOrigin(value) {
   const match = typeof value === 'string' && /^http:\/\/127\.0\.0\.1:([1-9][0-9]{0,4})\/?$/.exec(value);
   if (!match || Number(match[1]) > 65535) throw Error('Use a local Keeper URL in the form http://127.0.0.1:PORT.');
   return 'http://127.0.0.1:' + match[1];
+}
+
+export function parseStratumEndpoint(value) {
+  const [host, rawPort, ...extra] = typeof value === 'string' ? value.split(':') : [];
+  const port = Number(rawPort);
+  if (extra.length || !isLocalDvcStratumHost(host) || !Number.isInteger(port) || port < 1 || port > 65535 || String(port) !== rawPort) {
+    throw Error('Use a LAN DVC pool address in the form PRIVATE_IPV4:PORT.');
+  }
+  return { host, port };
+}
+
+function checkStratumWorker(value) {
+  if (typeof value !== 'string' || value.length < 1 || value.length > 64 || /[^A-Za-z0-9_.-]/.test(value)) {
+    throw Error('Enter the configured Stratum worker name.');
+  }
 }
 
 export function parseScryptCliArgs(args) {
@@ -90,11 +116,19 @@ export function parseScryptCliArgs(args) {
   } else if (options.engine !== 'gpu') options.cpuThreads = DEFAULT_CPU_THREADS;
   if (options.help) return options;
   if (options.benchmark) {
-    if (['network', 'address', 'keeper', 'once'].some(key => seen.has(key))) throw Error('Benchmark mode accepts --engine, --cpu-threads, --batch, --gpu-devices, --stop-on-stdin, and --status-lines.');
+    if (['network', 'address', 'keeper', 'stratum', 'worker', 'once', 'intaglioEntropy'].some(key => seen.has(key))) throw Error('Benchmark mode accepts --engine, --cpu-threads, --batch, --gpu-devices, --stop-on-stdin, and --status-lines.');
   } else {
     if (!Object.hasOwn(SCRYPT_NETWORKS, options.network)) throw Error('Choose --network main, test, or regtest before mining.');
     if (!RECEIVING_ADDRESS.test(options.address || '')) throw Error('Use --address with a public Doodleverse receiving address.');
-    options.keeper = keeperOrigin(options.keeper);
+    if (options.stratum) {
+      parseStratumEndpoint(options.stratum);
+      checkStratumWorker(options.worker);
+      if (seen.has('keeper')) throw Error('Choose either a local Keeper or a LAN Stratum pool.');
+      delete options.keeper;
+    } else {
+      if (seen.has('worker')) throw Error('Use --worker with a LAN Stratum pool.');
+      options.keeper = keeperOrigin(options.keeper);
+    }
   }
   return options;
 }
@@ -163,12 +197,15 @@ function checkJob(job, address, network) {
   }
 }
 
-function checkReceipt(receipt, job) {
+function logAcceptedBlock(log, receipt, job, source = 'Keeper') {
   if (receipt.accepted !== true || receipt.network !== job.network || receipt.address !== job.address
       || receipt.height !== job.height || receipt.rewardAtoms !== job.rewardAtoms
       || typeof receipt.hash !== 'string' || !HEX256.test(receipt.hash)) {
-    throw Error('Keeper did not return a matching block receipt. Check the node before retrying.');
+    throw Error(source + ' did not return a matching block receipt. Check the node before retrying.');
   }
+  const count = integer(receipt.transactionCount) ? `, ${receipt.transactionCount} transactions` : '';
+  const fees = integer(receipt.feesAtoms, receipt.rewardAtoms) ? ` including ${formattedCoins(receipt.feesAtoms)} fees` : '';
+  log(`Accepted block ${receipt.height} ${receipt.hash}${count}. Reward ${formattedCoins(receipt.rewardAtoms)}${fees}.`);
 }
 
 function waitForRetry(ms, signal) {
@@ -199,6 +236,14 @@ function roundProgress(log) {
     log(`${formattedRate(event)}, ${event.attempts} hashes this round`);
     nextReport = event.elapsedMs + 2000;
   };
+}
+
+function logRound(log, job, work, backend, label) {
+  if (work.backend !== backend || !integer(work.attempts) || work.attempts === 0) throw Error(`The ${label} round ended before a search completed.`);
+  log(`${formattedRate(work)}, ${work.attempts} hashes for block ${job.height}`);
+  if (work.status === 'exhausted') return null;
+  if (work.status !== 'found' || !integer(work.nonce, 0xffffffff)) throw Error('The mining engine did not return a valid result.');
+  return work.nonce;
 }
 
 async function mineHybridRound(args, gpuRound, cpuRound, cpuThreads, gpuBackend, waitForGpu) {
@@ -268,6 +313,35 @@ async function mineHybridRound(args, gpuRound, cpuRound, cpuThreads, gpuBackend,
   return { ...stats(), status: args.signal.aborted ? 'stopped' : 'exhausted', nonce: null };
 }
 
+function sampleIntaglioWork(round, feed) {
+  if (!round || !feed) return round;
+  return async args => {
+    const { header, target, signal, onProgress } = args;
+    const sampleNonce = nonce => {
+      if (!signal?.aborted) feed.sample(header, target, nonce);
+    };
+    function sampleWebGpu(work) {
+      if (work.backend !== 'webgpu' || work.status === 'stopped' || !integer(work.attempts) || work.attempts < 1) return;
+      if (work.nextNonce !== null && (!integer(work.nextNonce, 0xffffffff) || work.nextNonce === 0)) return;
+      const last = work.nextNonce === null ? 0xffffffff : work.nextNonce - 1;
+      // WebGPU reports the end of its completed contiguous range. Stay within
+      // that range and leave any reported winning nonce out of art sampling.
+      if (work.nonce !== last) sampleNonce(last);
+      else if (work.attempts > 1) sampleNonce(last - 1);
+    }
+    const work = await round({
+      ...args,
+      onSearchedNonce: sampleNonce,
+      onProgress(event) {
+        onProgress(event);
+        if (event.phase === 'searching') sampleWebGpu(event);
+      },
+    });
+    sampleWebGpu(work);
+    return work;
+  };
+}
+
 export async function runScryptCli(options, runtime = {}) {
   const log = runtime.log ?? console.log;
   if (options.help) { log(helpText); return; }
@@ -281,24 +355,30 @@ export async function runScryptCli(options, runtime = {}) {
   const desktopSession = gpuDevices && !runtime.mineRound
     ? createDesktopGpuSession(gpuDevices, options.batchSize, { spawnWorker: runtime.spawnGpuWorker }) : null;
   const gpuSession = desktopSession ?? (engine === 'cpu' || runtime.mineRound ? null : createScryptGpuSession());
-  const gpuRound = runtime.mineRound ?? gpuSession?.mine;
-  const cpuRound = runtime.cpuRound ?? mineScryptCpu;
-  const mineRound = {
-    gpu: gpuRound,
-    cpu: args => cpuRound({ ...args, cpuThreads }),
-    hybrid: args => mineHybridRound(args, gpuRound, cpuRound, cpuThreads, gpuBackend, Boolean(desktopSession)),
-  }[engine];
   const cpuLabel = `CPU with ${cpuThreads} worker${cpuThreads === 1 ? '' : 's'}`;
   const gpuLabel = gpuDevices ? `Direct3D (${gpuDevices.length} selected GPU${gpuDevices.length === 1 ? '' : 's'})` : 'WebGPU';
   const label = { gpu: gpuLabel, cpu: cpuLabel, hybrid: `${gpuLabel} + ${cpuLabel}` }[engine];
+  let intaglio;
   try {
+    runtime.signal?.throwIfAborted();
+    if (options.intaglioEntropy && !options.benchmark) intaglio = await (runtime.openIntaglioFeed ?? startIntaglioFeed)(log);
+    const gpuRound = sampleIntaglioWork(runtime.mineRound ?? gpuSession?.mine, intaglio);
+    const cpuRound = sampleIntaglioWork(runtime.cpuRound ?? mineScryptCpu, intaglio);
+    const mineRound = {
+      gpu: gpuRound,
+      cpu: args => cpuRound({ ...args, cpuThreads }),
+      hybrid: args => mineHybridRound(args, gpuRound, cpuRound, cpuThreads, gpuBackend, Boolean(desktopSession)),
+    }[engine];
     return await runWithEngine(options, { ...runtime, log, mineRound, engine, backend, label, checkEngine: desktopSession?.checkHealth });
-  } finally { await gpuSession?.close(); }
+  } finally {
+    intaglio?.close();
+    await gpuSession?.close();
+  }
 }
 
 async function runWithEngine(options, {
   fetcher = fetch, mineRound, engine, backend, label, signal = new AbortController().signal,
-  log, wait = waitForRetry, now = Date.now, checkEngine = () => {},
+  log, wait = waitForRetry, now = Date.now, checkEngine = () => {}, openStratum = openDvcStratum, stratumPassword,
 } = {}) {
   const { batchSize, network, address, gpuDevices } = options;
   signal.throwIfAborted();
@@ -319,6 +399,7 @@ async function runWithEngine(options, {
     log(`${label} benchmark finished at ${formattedRate(benchmark)} across ${benchmark.attempts} hashes.`);
     return benchmark;
   }
+  if (options.stratum) return runWithStratum(options, { openStratum, stratumPassword, signal, mineRound, backend, label, checkEngine, log, wait });
   const keeper = keeperOrigin(options.keeper);
   if (!Object.hasOwn(SCRYPT_NETWORKS, network) || !RECEIVING_ADDRESS.test(address || '')) throw Error('Choose a Doodleverse network and a public receiving address.');
   async function checkNetwork() {
@@ -376,21 +457,16 @@ async function runWithEngine(options, {
       signal.throwIfAborted();
       checkEngine();
       if (job.expires <= now()) continue;
-      if (work.backend !== backend || !integer(work.attempts) || work.attempts === 0) throw Error(`The ${label} round ended before a search completed.`);
-      log(`${formattedRate(work)}, ${work.attempts} hashes for block ${job.height}`);
-      if (work.status === 'exhausted') continue;
-      if (work.status !== 'found' || !integer(work.nonce, 0xffffffff)) throw Error('The mining engine did not return a valid result.');
+      const nonce = logRound(log, job, work, backend, label);
+      if (nonce === null) continue;
       if (job.expires <= now()) continue;
 
       // After posting a candidate, allow the node to acknowledge it even if
       // Ctrl+C arrives. The request timeout bounds this final wait.
       signal.throwIfAborted();
       submitted = true;
-      const receipt = await requestKeeper(keeper, 'submit', { id: job.id, nonce: work.nonce }, undefined, fetcher);
-      checkReceipt(receipt, job);
-      const count = integer(receipt.transactionCount) ? `, ${receipt.transactionCount} transactions` : '';
-      const fees = integer(receipt.feesAtoms, receipt.rewardAtoms) ? ` including ${formattedCoins(receipt.feesAtoms)} fees` : '';
-      log(`Accepted block ${receipt.height} ${receipt.hash}${count}. Reward ${formattedCoins(receipt.rewardAtoms)}${fees}.`);
+      const receipt = await requestKeeper(keeper, 'submit', { id: job.id, nonce }, undefined, fetcher);
+      logAcceptedBlock(log, receipt, job);
       if (options.once) return receipt;
     } catch (error) {
       if ((error.keeperRoute === 'job' || error.keeperRoute === 'submit') && (error.status === 409 || error.status === 429)) {
@@ -400,6 +476,74 @@ async function runWithEngine(options, {
         await wait(RETRY_MS, signal);
       } else if (!signal.aborted || submitted) throw error;
     }
+  }
+}
+
+async function runWithStratum(options, { openStratum, stratumPassword, signal, mineRound, backend, label, checkEngine, log, wait }) {
+  const { host, port } = parseStratumEndpoint(options.stratum);
+  const { address, network, worker } = options;
+  addressScript(address, network);
+  checkStratumWorker(worker);
+  if (typeof stratumPassword !== 'string' || stratumPassword.length < 16 || stratumPassword.length > 128 || /[^!-~]/.test(stratumPassword)) {
+    throw Error(`Set ${POOL_SECRET} to the dedicated 16–128 character pool password.`);
+  }
+  let minerState, retryDelay = RETRY_MS;
+  function transition(state, message) {
+    if (minerState === state) return;
+    minerState = state;
+    if (options.statusLines) log(`DVC_MINER_STATUS ${state}`);
+    log(message);
+  }
+  while (!signal.aborted) {
+    let pool;
+    try {
+      transition('waiting-pool', 'Waiting for live work from the LAN DVC pool.');
+      pool = await openStratum({ host, port, worker, password: stratumPassword, network, address, signal });
+      while (!signal.aborted) {
+        checkEngine();
+        const job = await pool.nextWork(signal);
+        signal.throwIfAborted();
+        checkEngine();
+        if (!pool.isCurrent(job)) continue;
+        transition('mining', `Mining Doodleverse ${network} using ${label} and the LAN DVC pool.`);
+        retryDelay = RETRY_MS;
+        const changed = new AbortController();
+        const watcher = setInterval(() => { if (!pool.isCurrent(job)) changed.abort(); }, 250);
+        let work;
+        try {
+          work = await mineRound({
+            header: job.header, target: job.target, cliBatchSize: options.batchSize,
+            signal: AbortSignal.any([signal, changed.signal]), maxSeconds: 60, onProgress: roundProgress(log),
+          });
+        } finally { clearInterval(watcher); }
+        signal.throwIfAborted();
+        checkEngine();
+        if (!pool.isCurrent(job)) continue;
+        const nonce = logRound(log, job, work, backend, label);
+        if (nonce === null) continue;
+        signal.throwIfAborted();
+        let receipt;
+        try { receipt = await pool.submit(job, nonce); }
+        catch (error) {
+          if (error.code === 'DVC_STRATUM_STALE') continue;
+          if (POOL_RETRY_ERRORS.has(error.code)) {
+            throw Object.assign(Error('The pool could not confirm the submission. Check the node before starting another run.'), { code: 'DVC_STRATUM_AMBIGUOUS' });
+          }
+          throw error;
+        }
+        logAcceptedBlock(log, receipt, job, 'The LAN DVC pool');
+        if (options.once) return receipt;
+      }
+      return;
+    } catch (error) {
+      if (!POOL_RETRY_ERRORS.has(error.code)) throw error;
+      if (signal.aborted) return;
+    } finally {
+      await pool?.close();
+    }
+    transition('waiting-pool', 'Reconnecting to the LAN DVC pool for fresh work.');
+    await wait(retryDelay, signal);
+    retryDelay = Math.min(MAX_WAIT_SECONDS * 1000, retryDelay * 2);
   }
 }
 
@@ -431,7 +575,16 @@ async function main(runtime) {
       if (runtime.stdin.isTerminal()) throw Error('Redirect standard input to use --stop-on-stdin.');
       closeInput = watchMinerInput(runtime.stdin.readable, stop);
     }
-    await runScryptCli(options, { signal: stop.signal });
+    let stratumPassword;
+    if (options.stratum && !options.help) {
+      try {
+        stratumPassword = runtime.env.get(POOL_SECRET);
+        if (stratumPassword !== undefined) runtime.env.delete(POOL_SECRET);
+      } catch {
+        throw Error(`Allow the miner to read ${POOL_SECRET} when using a LAN DVC pool.`);
+      }
+    }
+    await runScryptCli(options, { signal: stop.signal, stratumPassword });
     if (stop.signal.aborted) logStopped();
     return stop.signal.aborted ? 130 : 0;
   } catch (error) {

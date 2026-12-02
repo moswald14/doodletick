@@ -263,6 +263,53 @@ namespace DoodleverseMiner
 
     internal enum MiningEngine { Gpu, Hybrid, Cpu }
 
+    internal sealed class LanStratumSettings
+    {
+        internal const string PasswordVariable = "DVC_STRATUM_PASSWORD";
+        internal readonly string Endpoint;
+        internal readonly string Worker;
+        internal readonly string Password;
+
+        internal LanStratumSettings(string endpoint, string worker, string password)
+        {
+            ValidateDestination(endpoint, worker);
+            if (!IsWorkerPassword(password))
+                throw new InvalidDataException("Enter the dedicated 16–128 character pool password.");
+            Endpoint = endpoint;
+            Worker = worker;
+            Password = password;
+        }
+
+        internal static bool IsWorkerPassword(string password)
+        {
+            return password != null && System.Text.RegularExpressions.Regex.IsMatch(password, @"\A[!-~]{16,128}\z");
+        }
+
+        internal static void ValidateDestination(string endpoint, string worker)
+        {
+            string[] destination = (endpoint ?? String.Empty).Split(':');
+            string[] host = destination[0].Split('.');
+            int port;
+            if (destination.Length != 2 || host.Length != 4 ||
+                !Int32.TryParse(destination[1], NumberStyles.None, CultureInfo.InvariantCulture, out port) ||
+                port < 1 || port > 65535 || port.ToString(CultureInfo.InvariantCulture) != destination[1])
+                throw new InvalidDataException("Enter a LAN DVC pool address in the form PRIVATE_IPV4:PORT.");
+            var octets = new byte[host.Length];
+            for (int index = 0; index < host.Length; index++)
+            {
+                if (!Byte.TryParse(host[index], NumberStyles.None, CultureInfo.InvariantCulture, out octets[index]) ||
+                    octets[index].ToString(CultureInfo.InvariantCulture) != host[index])
+                    throw new InvalidDataException("Enter a LAN DVC pool address in the form PRIVATE_IPV4:PORT.");
+            }
+            if (octets[0] != 10 && !(octets[0] == 172 && octets[1] >= 16 && octets[1] <= 31) &&
+                !(octets[0] == 192 && octets[1] == 168) && destination[0] != "127.0.0.1")
+                throw new InvalidDataException("Use your LAN pool’s private IPv4 address.");
+            if (String.IsNullOrEmpty(worker) || worker.Length > 64 ||
+                !System.Text.RegularExpressions.Regex.IsMatch(worker, @"\A[A-Za-z0-9_.-]+\z"))
+                throw new InvalidDataException("Enter the configured Stratum worker name.");
+        }
+    }
+
     internal static class MinerCommand
     {
         internal static readonly int[] Batches = { 128, 256, 512, 1024, 2048 };
@@ -277,15 +324,16 @@ namespace DoodleverseMiner
 
         internal static ProcessStartInfo Create(string bundleDirectory, Network network, string address,
             int port, int batch, bool benchmark, bool once, MiningEngine engine = MiningEngine.Gpu, int cpuThreads = 1,
-            IEnumerable<string> gpuCardIds = null)
+            IEnumerable<string> gpuCardIds = null, bool shareIntaglioEntropy = false, LanStratumSettings pool = null)
         {
             if (!Enum.IsDefined(typeof(MiningEngine), engine)) throw new InvalidDataException("Choose a mining engine.");
             if (engine != MiningEngine.Cpu && Array.IndexOf(Batches, batch) < 0)
                 throw new InvalidDataException("Choose a GPU batch size.");
             if (engine != MiningEngine.Gpu && (cpuThreads < 1 || cpuThreads > MaxCpuThreads))
                 throw new InvalidDataException("Choose between 1 and 8 CPU workers.");
-            if (!benchmark) PayoutAddress.Validate(address, network);
-            string keeperUrl = benchmark ? null : KeeperUrl(port);
+            if (benchmark) pool = null;
+            else PayoutAddress.Validate(address, network);
+            string keeperUrl = benchmark || pool != null ? null : KeeperUrl(port);
 
             string directory = Path.GetFullPath(bundleDirectory);
             string runtime = Path.Combine(directory, "runtime", "deno.exe");
@@ -295,7 +343,8 @@ namespace DoodleverseMiner
                 throw new InvalidDataException("Extract the full Windows miner ZIP and run this app from that folder.");
 
             var arguments = new List<string> { "run", "--unstable-webgpu", "--no-config", "--no-lock", "--no-prompt", "--cached-only" };
-            if (!benchmark) arguments.Add("--allow-net=127.0.0.1");
+            if (!benchmark) arguments.Add(pool == null ? "--allow-net=127.0.0.1" : "--allow-net=127.0.0.1," + pool.Endpoint);
+            if (pool != null) arguments.Add("--allow-env=" + LanStratumSettings.PasswordVariable);
             if (engine != MiningEngine.Gpu)
             {
                 string worker = Path.Combine(cliDirectory, "scrypt-cpu-worker.mjs");
@@ -334,9 +383,11 @@ namespace DoodleverseMiner
             if (benchmark) arguments.Add("--benchmark");
             else
             {
-                arguments.AddRange(new[] { "--status-lines", "--network", network.Id, "--address", address,
-                    "--keeper", keeperUrl });
+                arguments.AddRange(new[] { "--status-lines", "--network", network.Id, "--address", address });
+                if (pool == null) arguments.AddRange(new[] { "--keeper", keeperUrl });
+                else arguments.AddRange(new[] { "--stratum", pool.Endpoint, "--worker", pool.Worker });
                 if (once) arguments.Add("--once");
+                if (shareIntaglioEntropy) arguments.Add("--intaglio-entropy");
             }
 
             var start = new ProcessStartInfo(runtime, String.Join(" ", arguments)) {
@@ -347,6 +398,8 @@ namespace DoodleverseMiner
             start.EnvironmentVariables["NO_PROXY"] = "127.0.0.1";
             start.EnvironmentVariables["DENO_NO_UPDATE_CHECK"] = "1";
             start.EnvironmentVariables["NO_COLOR"] = "1";
+            if (pool == null) start.EnvironmentVariables.Remove(LanStratumSettings.PasswordVariable);
+            else start.EnvironmentVariables[LanStratumSettings.PasswordVariable] = pool.Password;
             if (engine != MiningEngine.Cpu)
             {
                 if (String.IsNullOrEmpty(start.EnvironmentVariables["DENO_WEBGPU_BACKEND"]))
