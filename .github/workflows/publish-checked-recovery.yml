@@ -1,0 +1,53 @@
+name: Publish the checked Keeper 0.19.17b images
+
+on:
+  push:
+    branches: ['release/publish-0.19.17b']
+
+permissions: {}
+
+jobs:
+  promote:
+    if: ${{ github.repository == 'moswald14/doodletick' && github.event.repository.fork == false && github.event.deleted == false }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      packages: write
+    steps:
+      - name: Check out the release verifier with the corrected GitHub lookup
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 8b2fde86d0d18456824650824706620114f17f36
+          persist-credentials: false
+      - name: Set up the verifier runtime
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Verify the existing release tag and publish only its checked images
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          node --input-type=module - <<'JS'
+          import { HA_REPOSITORY, createRegistry, promoteImages } from './scripts/ha-image-release.mjs';
+          const release = '0.19.17b', sha = '6cf12803996a2ef165025dd89b18650b43f99548';
+          const repositoryPath = '/repos/' + HA_REPOSITORY + '/';
+          const token = process.env.GH_TOKEN;
+          if (process.env.GITHUB_REPOSITORY !== HA_REPOSITORY || !token) throw new Error('Use the Keeper repository workflow.');
+          async function github(endpoint) {
+            if (!endpoint.startsWith(repositoryPath)) throw new Error('The check must belong to this repository.');
+            const result = await fetch('https://api.github.com' + endpoint, {
+              redirect: 'error', signal: AbortSignal.timeout(20000),
+              headers: { Authorization: 'Bearer ' + token, Accept: 'application/vnd.github+json' },
+            });
+            if (!result.ok) throw new Error('GitHub release verification returned HTTP ' + result.status + '.');
+            return result.json();
+          }
+          const tag = await github(repositoryPath + 'git/ref/tags/' + release);
+          if (tag.object?.type !== 'commit' || tag.object.sha !== sha) throw new Error('The existing release tag must match the checked commit.');
+          const registry = createRegistry({ token, actor: process.env.GITHUB_ACTOR });
+          await promoteImages({ repository: HA_REPOSITORY, sha, release }, { github, registry, log: console.log });
+          JS
