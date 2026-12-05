@@ -295,7 +295,7 @@ main { padding-top: 12px; }
   .jazz-instrument .mix-head { flex-wrap: wrap; gap: 2px; }
 }
 @media (max-width: 360px) {
-  .masthead .brand svg { display: none; }
+  .masthead .brand-icon { display: none; }
 }
 @media (max-width: 560px) {
   #player .transport { gap: 8px; flex-wrap: nowrap; }

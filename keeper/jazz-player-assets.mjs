@@ -2,6 +2,7 @@
 export const jazzPlayerRevision = '16d8fb49763851e25b6a78c70d89c52359976025';
 export const jazzPlayerFiles = [
   "LICENSE",
+  "apple-touch-icon.png",
   "beatmap/amp-tone.js",
   "beatmap/band-beatmap.mjs",
   "beatmap/beatbox-dsp.js",
@@ -16,6 +17,7 @@ export const jazzPlayerFiles = [
   "beatmap/studio-dsp.js",
   "beatmap/wave-library.js",
   "core.mjs",
+  "doodle-jazz-favicon.png",
   "dot-amp-tone.mjs",
   "dot-collision-audio.mjs",
   "dot-effects-dsp.mjs",

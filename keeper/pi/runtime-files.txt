@@ -214,6 +214,7 @@ public/jazz-band-ui.mjs
 public/jazz-dot-voices.mjs
 jazz-player-assets.mjs
 public/jazz/LICENSE
+public/jazz/apple-touch-icon.png
 public/jazz/beatmap/amp-tone.js
 public/jazz/beatmap/band-beatmap.mjs
 public/jazz/beatmap/beatbox-dsp.js
@@ -228,6 +229,7 @@ public/jazz/beatmap/render.mjs
 public/jazz/beatmap/studio-dsp.js
 public/jazz/beatmap/wave-library.js
 public/jazz/core.mjs
+public/jazz/doodle-jazz-favicon.png
 public/jazz/dot-amp-tone.mjs
 public/jazz/dot-collision-audio.mjs
 public/jazz/dot-effects-dsp.mjs

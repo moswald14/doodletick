@@ -1,3 +1,7 @@
+# 0.19.20b — Doodle Jazz Gold Label icon
+
+Doodle Jazz uses the same Gold Label icon in its browser tab, home-screen bookmark, and player header.
+
 # 0.19.19b — Feature a Jazz player
 
 - Select the star beside Piano, Bass, or Drums to give that player a more active part. Choose **Even mix** to clear it.

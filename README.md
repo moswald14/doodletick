@@ -1,4 +1,4 @@
-# Doodle Tick · 0.19.19b
+# Doodle Tick · 0.19.20b
 
 **Windows Miner 0.19.15b** saves your mining defaults, including a LAN pool, payout address, GPU selection, and Intaglio sharing. An active run reconnects to the same pool and resumes when it has fresh work. [Windows miner guide](doodleverse-core/windows/DESKTOP-MINER.md)
 
