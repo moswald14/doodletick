@@ -2,9 +2,12 @@ import { SpirographAuth } from './spirograph-auth.mjs';
 import { RtcConnection } from './vpn-transport.mjs';
 import { validRtcDescription } from './vpn-description.mjs';
 import { b64, random, sign, checkSignature, hash } from './core.mjs';
-import { verifyManifest, verifyFile, canUse, MAX_FILE, MAX_MANIFEST } from './licenses.mjs';
+import { verifyManifest, verifyFile, canUse, MAX_MANIFEST } from './licenses.mjs';
 const CHUNK = 16384;
 const MAX_CONTROL = 32000;
+const MAX_PENDING_MESSAGES = 128;
+const MAX_CATALOG_FILES = 100;
+const MAX_REPORTED_COPIES = 100;
 export async function parsePeerCode(text, expectedType) {
   if (typeof text !== 'string' || text.length > 60000) throw new Error('That connection code is too large.');
   let packet; try { packet = JSON.parse(text); } catch { throw new Error('Paste the complete connection code.'); }
@@ -15,7 +18,7 @@ export async function parsePeerCode(text, expectedType) {
 export class PeerLink {
   constructor({ identity, store, onChange = () => {}, onError = () => {}, onBytes = () => {}, onStored = () => {}, onActivity = () => {} }) {
     this.identity = identity; this.store = store; this.onChange = onChange; this.onError = onError; this.onBytes = onBytes; this.onStored = onStored; this.onActivity = onActivity;
-    this.id = b64(random(16)); this.state = 'Preparing connection'; this.catalog = new Map(); this.copies = new Set(); this.closed = false; this.waiting = null; this.incoming = null; this.uploading = false; this.jobs = 0; this.queue = Promise.resolve();
+    this.id = b64(random(16)); this.state = 'Preparing connection'; this.catalog = new Map(); this.copies = new Set(); this.closed = false; this.waiting = null; this.incoming = null; this.uploading = false; this.pendingCopy = null; this.jobs = 0; this.queue = Promise.resolve();
     this.pc = new RtcConnection();
     this.pc.onconnectionstatechange = () => {
       if (this.closed) return;
@@ -56,9 +59,19 @@ export class PeerLink {
     channel.onopen = () => { clearTimeout(this.connectionTimer); if (!this.auth) { this.close(); return; } this.auth.begin(channel); };
     if (channel.readyState === 'open') queueMicrotask(() => channel.onopen());
     channel.onclose = () => this.close(); channel.onerror = () => { this.onError(this.pc.error || 'The direct connection was interrupted. Retry the file after reconnecting.'); this.close(); };
-    channel.onmessage = event => {
-      if (++this.jobs > 128) { this.close(); this.onError('Peer sent too many pending messages.'); return; }
-      this.queue = this.queue.then(() => { if (!this.auth) throw new Error('Peer sent data before authentication.'); if (!this.auth.receive(event.data)) return this.message(event.data); }).catch(error => { this.onError(error.message); this.close(); }).finally(() => { this.jobs--; });
+    channel.onmessage = ({ data }) => {
+      if (this.closed) return;
+      const binary = data instanceof ArrayBuffer;
+      if (binary ? data.byteLength === 0 || data.byteLength > CHUNK : typeof data !== 'string' || data.length > MAX_CONTROL) {
+        this.close(); this.onError('Invalid peer message.'); return;
+      }
+      if (this.jobs >= MAX_PENDING_MESSAGES) { this.close(); this.onError('Peer sent too many pending messages.'); return; }
+      this.jobs++;
+      this.queue = this.queue.then(() => {
+        if (this.closed) return;
+        if (!this.auth) throw new Error('Peer sent data before authentication.');
+        if (!this.auth.receive(data)) return this.message(data);
+      }).catch(error => { this.onError(error.message); this.close(); }).finally(() => { this.jobs--; });
     };
   }
   send(value) {
@@ -106,51 +119,71 @@ export class PeerLink {
       for (let offset = 0; offset < data.length; offset += CHUNK) {
         await this.drain(); const chunk = data.slice(offset, offset + CHUNK); this.channel.send(chunk); this.onBytes('sent', chunk.length); this.onActivity();
       }
-      await this.drain(); this.send({ type: 'file-end', request: message.request });
-    } catch (error) { if (!this.closed) this.send({ type: 'error', request: message.request, error: error.message }); }
+      await this.drain();
+      if (this.closed) return;
+      // A receiving Keeper requests one file at a time on the ordered channel.
+      this.pendingCopy = { id: message.id, request: message.request };
+      this.send({ type: 'file-end', request: message.request });
+    } catch (error) {
+      if (this.pendingCopy?.request === message.request) this.pendingCopy = null;
+      if (!this.closed) this.send({ type: 'error', request: message.request, error: error.message });
+    }
     finally { this.uploading = false; }
   }
   async message(raw) {
     if (this.closed) return;
     if (raw instanceof ArrayBuffer) {
-      if (!this.incoming || !this.waiting || raw.byteLength > CHUNK || this.incoming.received + raw.byteLength > this.incoming.manifest.record.file.size) throw new Error('Unexpected or oversized file data.');
-      this.incoming.parts.push(new Uint8Array(raw)); this.incoming.received += raw.byteLength;
+      const incoming = this.incoming;
+      const expected = incoming ? Math.min(CHUNK, incoming.data.byteLength - incoming.received) : 0;
+      if (!this.waiting || expected === 0 || raw.byteLength !== expected) throw new Error('Unexpected or oversized file data.');
+      incoming.data.set(new Uint8Array(raw), incoming.received); incoming.received += raw.byteLength;
       this.onBytes('received', raw.byteLength); this.touchTransfer(); this.onChange(this); return;
     }
     if (typeof raw !== 'string' || raw.length > MAX_CONTROL) throw new Error('Invalid peer message.');
     const message = JSON.parse(raw);
     if (message.type === 'catalog-start') { this.catalog.clear(); this.onChange(this); }
     else if (message.type === 'catalog-file') {
-      if (this.catalog.size >= 100 || JSON.stringify(message.manifest).length > MAX_MANIFEST || !await verifyManifest(message.manifest)) throw new Error('The peer offered an invalid license record.');
+      if (this.catalog.size >= MAX_CATALOG_FILES || JSON.stringify(message.manifest).length > MAX_MANIFEST || !await verifyManifest(message.manifest)) throw new Error('The peer offered an invalid license record.');
+      if (this.closed) return;
       this.catalog.set(message.manifest.id, message.manifest); this.onChange(this);
     } else if (message.type === 'catalog-end') this.onChange(this);
     else if (message.type === 'get') {
       if (!/^[A-Za-z0-9_-]{43}$/.test(message.id) || !/^[A-Za-z0-9_-]{22}$/.test(message.request)) throw new Error('Invalid file request.');
       this.sendFile(message).catch(error => { this.onError(error.message); this.close(); });
     } else if (message.type === 'file-start') {
-      if (!this.waiting || this.incoming || message.request !== this.waiting.request || message.manifest?.id !== this.waiting.id || !await verifyManifest(message.manifest) || !canUse(message.manifest, this.waiting.purpose)) throw new Error('Unrequested or invalid file.');
-      this.incoming = { manifest: message.manifest, parts: [], received: 0 }; this.touchTransfer();
+      const waiting = this.waiting;
+      if (!waiting || this.incoming || message.request !== waiting.request || message.manifest?.id !== waiting.id || !await verifyManifest(message.manifest) || !canUse(message.manifest, waiting.purpose)) throw new Error('Unrequested or invalid file.');
+      if (this.closed) return;
+      const { manifest } = message;
+      this.incoming = { manifest, data: new Uint8Array(manifest.record.file.size), received: 0 }; this.touchTransfer();
     } else if (message.type === 'file-end') {
-      if (!this.incoming || !this.waiting || message.request !== this.waiting.request || this.incoming.received !== this.incoming.manifest.record.file.size) throw new Error('Incomplete file. Nothing was stored.');
-      const { manifest, parts, received } = this.incoming;
-      if (received > MAX_FILE) throw new Error('File is too large.');
-      const data = new Uint8Array(received); let at = 0; for (const part of parts) { data.set(part, at); at += part.length; }
+      if (!this.incoming || !this.waiting || message.request !== this.waiting.request || this.incoming.received !== this.incoming.data.byteLength) throw new Error('Incomplete file. Nothing was stored.');
+      const { manifest, data } = this.incoming;
+      const { request, helpShare } = this.waiting;
       if (!await verifyFile(manifest, data)) throw new Error('File hash or license signature mismatch. Nothing was stored.');
+      if (this.closed) return;
       try {
-        await this.store.put(manifest, data, this.waiting.helpShare);
+        await this.store.put(manifest, data, helpShare);
         if (this.closed) return;
-        this.send({ type: 'stored', id: manifest.id }); this.onStored(manifest); await this.broadcast();
-      } catch (error) { this.onError(error.message); if (!this.closed) this.send({ type: 'error', request: this.waiting?.request, error: 'This peer could not store the file.' }); }
+        this.send({ type: 'stored', id: manifest.id, request }); this.onStored(manifest); await this.broadcast();
+      } catch (error) { this.onError(error.message); if (!this.closed) this.send({ type: 'error', request, error: 'This peer could not store the file.' }); }
       finally { clearTimeout(this.transferTimer); this.waiting = null; this.incoming = null; this.onChange(this); }
-    } else if (message.type === 'stored') { if (/^[A-Za-z0-9_-]{43}$/.test(message.id)) this.copies.add(message.id); this.onChange(this); }
-    else if (message.type === 'error') {
+    } else if (message.type === 'stored') {
+      const pending = this.pendingCopy;
+      // Older Keepers send only the file ID. Accept it once for the same outstanding file.
+      if (!pending || message.id !== pending.id || (message.request !== undefined && message.request !== pending.request)) return;
+      this.pendingCopy = null;
+      if (!this.copies.has(pending.id) && this.copies.size >= MAX_REPORTED_COPIES) this.copies.delete(this.copies.values().next().value);
+      this.copies.add(pending.id); this.onChange(this);
+    } else if (message.type === 'error') {
+      if (this.pendingCopy?.request === message.request) this.pendingCopy = null;
       if (this.waiting?.request === message.request) { this.waiting = null; this.incoming = null; clearTimeout(this.transferTimer); }
       this.onError(typeof message.error === 'string' ? message.error.slice(0, 250) : 'The peer could not complete this request.'); this.onChange(this);
     } else throw new Error('Unsupported peer message.');
   }
   close() {
     if (this.closed) return;
-    this.closed = true; clearTimeout(this.connectionTimer); clearTimeout(this.transferTimer); this.waiting = null; this.incoming = null; this.catalog.clear(); this.copies.clear();
+    this.closed = true; clearTimeout(this.connectionTimer); clearTimeout(this.transferTimer); this.waiting = null; this.incoming = null; this.pendingCopy = null; this.catalog.clear(); this.copies.clear();
     this.auth?.close(); this.channel?.close(); this.pc.close(); this.identity = null; this.state = 'Disconnected'; this.onChange(this);
   }
 }

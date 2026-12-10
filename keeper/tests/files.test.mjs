@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { newIdentity, sign, hash, b64, random } from '../public/core.mjs';
 import { LICENSES, createManifest, verifyManifest, verifyFile, adaptationLicenses, canUse, attributionText, safeName, MAX_FILE } from '../public/licenses.mjs';
 import { zip, unzip, crc32 } from '../public/archive.mjs';
-import { parsePeerCode } from '../public/peers.mjs';
+import { parsePeerCode, PeerLink } from '../public/peers.mjs';
 const a = await newIdentity('creator_one'), b = await newIdentity('creator_two');
 const data = new TextEncoder().encode('A little universe. 🌱\nAttribution stays with this file.');
 const file = { name: 'universe.txt', type: 'text/plain' };
@@ -60,4 +60,131 @@ test('pairing codes require a valid signature, type, expiry, and a private DTLS 
   await assert.rejects(parsePeerCode(JSON.stringify(packet), 'answer'));
   const changed = structuredClone(packet); changed.record.transport.sdp += 'a=changed:value\r\n'; await assert.rejects(parsePeerCode(JSON.stringify(changed), 'offer'));
   for (const update of [{ expires: Date.now() - 1 }, { transport: { ...record.transport, iceComplete: false } }]) { const r = { ...record, ...update }; await assert.rejects(parsePeerCode(JSON.stringify({ record: r, signature: await sign(r, a.privateKey) }), 'offer')); }
+});
+
+const fileChunk = 16 * 1024;
+function transferLink(t, store = {}) {
+  let peer;
+  const savedRtc = globalThis.RTCPeerConnection;
+  const sent = [], stored = [], errors = [];
+  try {
+    globalThis.RTCPeerConnection = class extends EventTarget { close() {} };
+    peer = new PeerLink({
+      identity: b,
+      store: { list: async () => [], put: async (...entry) => stored.push(entry), ...store },
+      onError: message => errors.push(message)
+    });
+  } finally {
+    if (savedRtc === undefined) delete globalThis.RTCPeerConnection;
+    else globalThis.RTCPeerConnection = savedRtc;
+  }
+  peer.auth = { verified: true, begin() {}, receive: () => false, close() {} };
+  const channel = {
+    label: 'doodletick-files-v1', readyState: 'open', bufferedAmount: 0,
+    send: raw => sent.push(typeof raw === 'string' ? JSON.parse(raw) : raw),
+    close() { this.readyState = 'closed'; this.onclose(); }
+  };
+  peer.attach(channel);
+  t.after(() => peer.close());
+  async function deliver(message) {
+    channel.onmessage({ data: message instanceof ArrayBuffer ? message : JSON.stringify(message) });
+    await peer.queue;
+  }
+  return { peer, deliver, sent, stored, errors };
+}
+
+async function startIncoming(fixture, manifest) {
+  const { peer, deliver } = fixture;
+  await deliver({ type: 'catalog-file', manifest });
+  peer.request(manifest.id, 'noncommercial', true);
+  const { request } = peer.waiting;
+  await deliver({ type: 'file-start', request, manifest });
+  return request;
+}
+
+test('received files use one manifest-sized buffer from empty to the supported limit', async t => {
+  const fixture = transferLink(t);
+  const { peer, deliver, sent, stored, errors } = fixture;
+  for (const size of [0, 1, fileChunk, fileChunk + 17, MAX_FILE]) {
+    const bytes = new Uint8Array(size);
+    if (size) { bytes[0] = 97; bytes[size - 1] = 42; }
+    const manifest = await createManifest(a, bytes, file, credits, 'CC-BY-4.0');
+    const request = await startIncoming(fixture, manifest);
+    const allocation = peer.incoming.data;
+    assert.equal(allocation.byteLength, size);
+    for (let offset = 0; offset < size; offset += fileChunk) {
+      await deliver(bytes.slice(offset, offset + fileChunk).buffer);
+      assert.equal(peer.incoming.data, allocation);
+    }
+    await deliver({ type: 'file-end', request });
+    assert.deepEqual(stored.at(-1), [manifest, bytes, true]);
+    assert(sent.some(reply => reply.type === 'stored' && reply.id === manifest.id && reply.request === request));
+    assert.equal(peer.incoming, null);
+    assert.equal(peer.waiting, null);
+  }
+  assert.deepEqual(errors, []);
+});
+
+test('a malformed fragment or incomplete file clears the receive buffer without storage', async t => {
+  const manifest = originals['CC-BY-4.0'];
+  for (const bad of ['empty chunk', 'short chunk', 'end before data']) {
+    const fixture = transferLink(t);
+    const request = await startIncoming(fixture, manifest);
+    const frame = bad === 'end before data' ? { type: 'file-end', request } : new ArrayBuffer(bad === 'empty chunk' ? 0 : 1);
+    await fixture.deliver(frame);
+    assert.equal(fixture.peer.closed, true, bad);
+    assert.equal(fixture.peer.incoming, null, bad);
+    assert.equal(fixture.peer.waiting, null, bad);
+    assert.equal(fixture.peer.jobs, 0, bad);
+    assert.equal(fixture.stored.length, 0, bad);
+    assert.equal(fixture.errors.length, 1, bad);
+  }
+});
+
+test('receipts require a completed outbound send and clear when acknowledged or closed', async t => {
+  const manifest = originals['CC-BY-4.0'];
+  let releaseFile;
+  const entry = new Promise(resolve => { releaseFile = () => resolve({ manifest, data, shared: true }); });
+  const { peer, deliver } = transferLink(t, { get: () => entry });
+  const request = b64(random(16));
+  const receipt = { type: 'stored', id: manifest.id, request };
+  await deliver(receipt);
+  assert.equal(peer.copies.size, 0);
+  assert.equal(peer.pendingCopy, null);
+  const send = peer.sendFile({ id: manifest.id, request, purpose: 'noncommercial' });
+  await deliver(receipt);
+  assert.equal(peer.copies.size, 0);
+  releaseFile();
+  await send;
+  await deliver({ ...receipt, request: b64(random(16)) });
+  assert.equal(peer.copies.size, 0);
+  assert.deepEqual(peer.pendingCopy, { id: manifest.id, request });
+  await deliver(receipt);
+  assert.deepEqual([...peer.copies], [manifest.id]);
+  assert.equal(peer.pendingCopy, null);
+  await deliver(receipt);
+  assert.equal(peer.copies.size, 1);
+  await peer.sendFile({ id: manifest.id, request: b64(random(16)), purpose: 'noncommercial' });
+  assert(peer.pendingCopy);
+  peer.close();
+  assert.equal(peer.pendingCopy, null);
+  assert.equal(peer.copies.size, 0);
+});
+
+test('legacy receipts add only recently sent files and stay within the connection limit', async t => {
+  const empty = new Uint8Array();
+  let manifest;
+  const { peer, deliver } = transferLink(t, { get: async () => ({ manifest, data: empty, shared: true }) });
+  const receipts = [];
+  for (let i = 0; i < 101; i++) {
+    manifest = await createManifest(a, empty, file, { ...credits, title: 'Fixture file ' + i }, 'CC-BY-4.0');
+    const id = manifest.id, request = b64(random(16));
+    await peer.sendFile({ id, request, purpose: 'noncommercial' });
+    await deliver({ type: 'stored', id });
+    assert.equal(peer.pendingCopy, null);
+    receipts.push(id);
+  }
+  assert.deepEqual([...peer.copies], receipts.slice(1));
+  await deliver({ type: 'stored', id: receipts[0] });
+  assert.deepEqual([...peer.copies], receipts.slice(1));
 });

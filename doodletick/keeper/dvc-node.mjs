@@ -6,7 +6,7 @@ import path from 'node:path';
 import {
   genesis as defaultGenesis, validateGenesis, validateChain, validateBlock,
   verifyTransfer, validatePendingTransfers, accountView, createMiningJob,
-  finalizeBlock, blockSubsidy, chainWork, hashCanonical, canonical, parseStrictJSON,
+  finalizeBlock, blockSubsidy, blockWork, chainWork, hashCanonical, canonical, parseStrictJSON,
   MAX_BLOCK_BYTES,
 } from './public/dvc-core.mjs';
 
@@ -54,6 +54,7 @@ export async function createDvcNode({
   const file = path.join(directory, 'dvc-chain.jsonl');
   let handle, state, blocks = [], mempool = [], projection, confirmed = new Map(), branches = new Map();
   let canonicalHeights = new Map([[g.hash, 0]]);
+  const canonicalWork = [0n];
   let sequence = 0, journalBytes = 0, journalRecords = 0, queue = Promise.resolve(), queued = 0;
   let closing = false, closed = false, closePromise, storageFault = false;
   const recovery = { partialBytes: 0, incompleteTransactions: 0 };
@@ -144,7 +145,13 @@ export async function createDvcNode({
     }
     branches = kept;
   }
-  function publishChain(nextBlocks, nextState, suffixOnly) {
+  function publishChain(nextBlocks, nextState, ancestorHeight, suffixOnly) {
+    canonicalWork.length = ancestorHeight + 1;
+    let work = canonicalWork[ancestorHeight];
+    for (let i = suffixOnly ? 0 : ancestorHeight; i < nextBlocks.length; i++) {
+      work += blockWork(nextBlocks[i].baseTarget);
+      canonicalWork.push(work);
+    }
     if (suffixOnly) {
       for (const block of nextBlocks) { blocks.push(block); canonicalHeights.set(block.digest, blocks.length); }
     } else {
@@ -159,7 +166,7 @@ export async function createDvcNode({
     const candidates = [...mempool, ...orphaned].filter(transfer => !nextConfirmed.has(hashCanonical(transfer)));
     const reconciled = reconcile(nextState, candidates);
     const reorg = ancestorHeight < blocks.length;
-    confirmed = nextConfirmed.commit(); publishChain(nextBlocks, nextState, suffixOnly);
+    confirmed = nextConfirmed.commit(); publishChain(nextBlocks, nextState, ancestorHeight, suffixOnly);
     mempool = reconciled.mempool; projection = reconciled.projection;
     trimBranches(); return reorg;
   }
@@ -352,8 +359,24 @@ export async function createDvcNode({
       return { accepted: true, duplicate: false, status: 'pending', id: checked.id, nextNonce: next.accounts[checked.sender].nonce };
     });
   }
+  function knownCanonicalSegment(ancestorHeight, additions) {
+    const height = ancestorHeight + additions.length;
+    if (ancestorHeight < 0 || height > blocks.length) return null;
+    // A digest identifies the header. Compare every canonical block field before skipping validation.
+    const matches = additions.every((incoming, i) => {
+      const known = blocks[ancestorHeight + i];
+      return incoming?.digest === known.digest && canonical(incoming) === canonical(known);
+    });
+    if (!matches) return null;
+    const block = blocks[height - 1];
+    const candidate = { height: String(height), hash: block?.digest ?? g.hash, chainWork: canonicalWork[height].toString(),
+      timestamp: block?.timestamp ?? g.timestamp, baseTarget: block?.baseTarget ?? g.rules.initialBaseTarget };
+    return { adopted: false, reason: height === blocks.length ? 'already-current' : 'not-more-work', candidate, tip: tip(state) };
+  }
   async function acceptSegment(ancestorHash, additions) {
-    let sourceBlocks, sourceState, ancestorHeight = canonicalAncestor(ancestorHash);
+    const ancestorHeight = canonicalAncestor(ancestorHash), known = knownCanonicalSegment(ancestorHeight, additions);
+    if (known) return known;
+    let sourceBlocks, sourceState;
     const extending = ancestorHeight === blocks.length;
     if (extending) { sourceBlocks = null; sourceState = state; }
     else if (ancestorHeight >= 0) { sourceBlocks = blocks.slice(0, ancestorHeight); sourceState = prefixState(sourceBlocks); }
@@ -384,7 +407,7 @@ export async function createDvcNode({
     const candidates = [...mempool, ...orphaned].filter(transfer => !nextConfirmed.has(hashCanonical(transfer)));
     const reconciled = reconcile(nextState, candidates);
     await append(records);
-    sequence++; confirmed = nextConfirmed.commit(); publishChain(nextBlocks, nextState, extending); mempool = reconciled.mempool; projection = reconciled.projection;
+    sequence++; confirmed = nextConfirmed.commit(); publishChain(nextBlocks, nextState, common, extending); mempool = reconciled.mempool; projection = reconciled.projection;
     const reorg = common < oldHeight;
     metrics.acceptedBlocks += suffix.length; if (reorg) metrics.reorganizations++;
     trimBranches();
