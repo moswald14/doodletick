@@ -1,3 +1,7 @@
+# 0.19.21b — Paired file sharing and history checks
+
+Keeper checks incoming encrypted file fragments against the accepted file and clears transfer receipts as peers disconnect. Reimporting already-known legacy DVC history skips a redundant replay. New or changed history still receives the full validation checks.
+
 # 0.19.20b — Doodle Jazz Gold Label icon
 
 Doodle Jazz uses the same Gold Label icon in its browser tab, home-screen bookmark, and player header.

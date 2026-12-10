@@ -1,4 +1,6 @@
-# Doodle Tick · 0.19.20b
+# Doodle Tick · 0.19.21b
+
+Keeper checks incoming encrypted file fragments against the accepted file and clears transfer receipts as peers disconnect. Reimporting already-known legacy DVC history skips a redundant replay. New or changed history still receives the full validation checks.
 
 **Windows Miner 0.19.15b** saves your mining defaults, including a LAN pool, payout address, GPU selection, and Intaglio sharing. An active run reconnects to the same pool and resumes when it has fresh work. [Windows miner guide](doodleverse-core/windows/DESKTOP-MINER.md)
 
