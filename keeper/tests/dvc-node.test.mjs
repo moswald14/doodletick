@@ -128,6 +128,11 @@ test('shorter chain with strictly more validated work wins and equal-work branch
   const result = await f.node.ingestSegment({ ancestorHash: f.g.hash, blocks: fast.blocks });
   assert.equal(result.adopted, true); assert.equal(f.node.status().tip.height, '4');
   assert.equal(f.node.status().tip.chainWork, fast.state.chainWork);
+  const knownPrefix = fast.blocks.slice(0, 3);
+  const expected = validateChain(knownPrefix, { genesis: f.g, now: NOW });
+  const known = await f.node.ingestSegment({ ancestorHash: f.g.hash, blocks: knownPrefix });
+  assert.equal(known.candidate.chainWork, expected.chainWork);
+  assert.equal(known.candidate.hash, expected.tipHash);
 });
 
 test('candidate branches survive paginated sync and a long reorganization replays atomically', async t => {
@@ -141,6 +146,57 @@ test('candidate branches survive paginated sync and a long reorganization replay
   assert.equal(f.node.status().tip.hash, b.state.tipHash);
   await f.node.close(); const restored = await f.open(); assert.equal(restored.status().tip.hash, b.state.tipHash);
   assert.equal(restored.getSegment({ from: '9' }).blocks.length, 5);
+});
+
+test('exact canonical pages keep both tip summaries and skip validation before and after restart', async t => {
+  const f = await fixture(t, 'known-pages'), current = chain(f.g, 5);
+  await f.node.ingestSegment({ ancestorHash: f.g.hash, blocks: current.blocks });
+  const journal = await fs.readFile(f.file);
+
+  async function checkKnownPages(node) {
+    const before = node.status();
+    const reordered = Object.fromEntries(Object.entries(current.blocks[2]).reverse());
+    const pages = [
+      { ancestorHash: f.g.hash, blocks: [], height: 0 },
+      { ancestorHash: current.blocks[1].digest, blocks: [reordered], height: 3 },
+      { ancestorHash: current.blocks[3].digest, blocks: current.blocks.slice(4), height: 5 },
+    ];
+    for (const page of pages) {
+      const expected = validateChain(current.blocks.slice(0, page.height), { genesis: f.g, now: NOW });
+      const result = await node.ingestSegment({ ancestorHash: page.ancestorHash, blocks: page.blocks });
+      assert.deepEqual(result, {
+        adopted: false,
+        reason: page.height === current.blocks.length ? 'already-current' : 'not-more-work',
+        candidate: { height: expected.height, hash: expected.tipHash, chainWork: expected.chainWork,
+          timestamp: expected.timestamp, baseTarget: expected.history.at(-1).baseTarget },
+        tip: before.tip,
+      });
+    }
+    assert.deepEqual(node.status(), before);
+    assert.deepEqual(await fs.readFile(f.file), journal);
+  }
+
+  await checkKnownPages(f.node);
+  await f.node.close();
+  await checkKnownPages(await f.open());
+});
+
+test('modified known contents fail validation and new work in an overlapping page can extend the chain', async t => {
+  const f = await fixture(t, 'overlapping-pages'), current = chain(f.g, 6);
+  await f.node.ingestSegment({ ancestorHash: f.g.hash, blocks: current.blocks.slice(0, 4) });
+  const ancestorHash = current.blocks[1].digest;
+  const before = f.node.status(), journal = await fs.readFile(f.file);
+  const modified = { ...current.blocks[2], miner: bob };
+  await assert.rejects(f.node.ingestSegment({ ancestorHash, blocks: [modified] }), { code: 'DVC_BLOCK_INVALID' });
+  const rejected = f.node.status();
+  assert(rejected.metrics.blockValidationCalls > before.metrics.blockValidationCalls);
+  assert.deepEqual(rejected.tip, before.tip);
+  assert.deepEqual(await fs.readFile(f.file), journal);
+
+  const extended = await f.node.ingestSegment({ ancestorHash, blocks: current.blocks.slice(2) });
+  assert.equal(extended.reason, 'extended');
+  assert.equal(extended.tip.hash, current.state.tipHash);
+  assert.equal(extended.tip.chainWork, current.state.chainWork);
 });
 
 test('invalid batch leaves canonical state, mempool and journal unchanged', async t => {
