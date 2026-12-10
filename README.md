@@ -1,5 +1,7 @@
 # Doodle Tick · 0.19.20b
 
+**Windows Miner 0.19.16b** adds **Get Windows Keeper** to open the full Keeper 0.19.21b download. [Windows miner guide](doodleverse-core/windows/DESKTOP-MINER.md)
+
 **Windows Miner 0.19.15b** saves your mining defaults, including a LAN pool, payout address, GPU selection, and Intaglio sharing. An active run reconnects to the same pool and resumes when it has fresh work. [Windows miner guide](doodleverse-core/windows/DESKTOP-MINER.md)
 
 **Windows Miner 0.19.14b** waits for its Keeper to sync or find a peer, then resumes the run you started. Choose several GPUs together with **GPU cards**. The matching Windows Keeper uses Oracle as its default public peer. [Windows miner guide](doodleverse-core/windows/DESKTOP-MINER.md)

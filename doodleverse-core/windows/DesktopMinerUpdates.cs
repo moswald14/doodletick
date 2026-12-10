@@ -55,7 +55,7 @@ namespace DoodleverseMiner
 
     internal static class DesktopMinerUpdates
     {
-        internal const string CurrentVersion = "0.19.15b";
+        internal const string CurrentVersion = "0.19.16b";
         private const string ReleasesFeed = "https://api.github.com/repos/moswald14/doodletick/releases";
         private const string TagPrefix = "windows-";
         private const int ReleasesPerPage = 50;

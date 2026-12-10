@@ -61,7 +61,7 @@ GPU batch sizes are 128, 256, 512, 1024 and 2048. They use 16, 32, 64, 128 and 2
 The bundled Deno runtime runs the included source with network permission for
 `127.0.0.1`. The benchmark command runs with network permissions disabled.
 Mainnet mining requires a synchronized Keeper with a connected Doodleverse
-peer. Use Windows Keeper 0.19.14b with Miner 0.19.14b for automatic recovery when
-Keeper is syncing or temporarily loses its peers. The terminal reports the wait
+peer. Automatic recovery during sync or temporary peer loss requires Windows
+Keeper and Miner 0.19.14b or newer. The terminal reports the wait
 and resumes hashing once it receives fresh work. Ctrl+C also cancels the wait.
 A fresh Windows Keeper uses Oracle as its default public peer and checks the [Doodleverse peer directory](https://moswald14.github.io/doodletick/network.json) for updated addresses and starter blocks.

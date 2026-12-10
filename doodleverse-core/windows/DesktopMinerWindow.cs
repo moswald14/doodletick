@@ -89,6 +89,7 @@ namespace DoodleverseMiner
         private readonly Button saveDefault = new Button { Text = "Save as &default", AutoSize = true };
         private readonly Button loadDefault = new Button { Text = "&Load default", AutoSize = true };
         private readonly Button updates = new Button { Text = "Check for &updates", AutoSize = true };
+        private readonly LinkLabel getKeeper = new LinkLabel { Text = "Get Windows Keeper", AutoSize = true, Margin = new Padding(9, 7, 3, 0) };
         private readonly Label updateStatus = new Label { AutoSize = true, Margin = new Padding(6, 7, 0, 0) };
         private readonly TextBox log = new TextBox();
         private readonly Timer logTimer = new Timer { Interval = 200 };
@@ -240,7 +241,7 @@ namespace DoodleverseMiner
             log.AccessibleName = "Miner output and errors";
 
             var updateControls = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, WrapContents = true };
-            updateControls.Controls.AddRange(new Control[] { saveDefault, loadDefault, updates, updateStatus });
+            updateControls.Controls.AddRange(new Control[] { saveDefault, loadDefault, updates, getKeeper, updateStatus });
             updateStatus.ForeColor = Color.FromArgb(78, 62, 87);
             var body = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 12, Padding = new Padding(15) };
             body.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
@@ -276,6 +277,9 @@ namespace DoodleverseMiner
             saveDefault.Click += (sender, args) => SaveMiningDefaults();
             loadDefault.Click += (sender, args) => RestoreMiningDefaults(true);
             updates.Click += (sender, args) => CheckForUpdates(true);
+            getKeeper.LinkClicked += (sender, args) => OpenInShell(
+                "https://github.com/moswald14/doodletick/releases/tag/windows-keeper-0.19.21b",
+                "Windows could not open the Keeper download page.");
             Shown += async (sender, args) => {
                 CheckForUpdates(false);
                 if (!UsesLanPool) await CheckKeeperAsync((Network)network.SelectedItem, (int)keeperPort.Value);
@@ -698,10 +702,10 @@ namespace DoodleverseMiner
                 status.Text = "Reinstall the miner or extract the full portable ZIP to open the paper wallet maker.";
                 return;
             }
-            OpenWalletTool(file, "Windows could not open the offline paper wallet maker.");
+            OpenInShell(file, "Windows could not open the offline paper wallet maker.");
         }
 
-        private void OpenWalletTool(string target, string error)
+        private void OpenInShell(string target, string error)
         {
             try { using (Process.Start(new ProcessStartInfo(target) { UseShellExecute = true, Verb = "open" })) { } }
             catch (Win32Exception) { status.Text = error; }
