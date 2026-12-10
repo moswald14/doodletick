@@ -1,7 +1,7 @@
 # Doodleverse GPU Miner for Windows
 
 1. Run the Windows setup executable and open **Doodleverse Miner** from Start. For portable use, extract the entire ZIP and open **Doodleverse-Miner.exe** in that folder. Published builds are available on [GitHub Releases](https://github.com/moswald14/doodletick/releases).
-2. Extract **Doodleverse-Windows-GPU-Miner-0.19.14b.zip** for the matching Windows Keeper. Select **Choose Keeper…** and choose **Start-Doodleverse.cmd** in that folder. The miner remembers the folder. When the default local Keeper on port **4329** is down, the miner starts it in the background and waits for it to connect.
+2. For a local Keeper, open **Get Windows Keeper** and download **Doodleverse-Windows-GPU-Miner-0.19.21b.zip**. Extract the whole ZIP, then select **Choose Keeper…** and choose **Start-Doodleverse.cmd** in the extracted folder. The miner remembers the folder. When the default local Keeper on port **4329** is down, the miner starts it in the background and waits for it to connect.
 3. Paste your public DVC payout address, choose a saved one in **Wallet Manager**, or click **Open wallet backup** and choose your encrypted native DVC wallet JSON. The app checks the backup’s public address, network and public key, then fills in the payout address and network.
 4. Check the network and address. Leave **Keeper port** at **4329** for a default portable Keeper, or enter the port of your running local Keeper.
 5. Choose **GPU**, **CPU only**, or **GPU + CPU**. In a GPU mode, open **GPU cards** and check every card you want to mine with together. **Automatic** uses the system-selected GPU. Select **MINE NOW** to start and **Stop** to finish.
@@ -52,8 +52,8 @@ Build on Windows with the .NET Framework compiler, a Visual Studio C++ toolchain
 ```powershell
 .\doodleverse-core\windows\Build-Native-Gpu.ps1 -Output .\dist\desktop\Doodleverse-Gpu.exe
 .\doodleverse-core\windows\Build-Miner-Gui.ps1 -Test -WebView2Package $webView2Package -Output .\dist\desktop\Doodleverse-Miner.exe
-python .\doodleverse-core\windows\package-desktop-miner.py --version 0.19.15b --build .\dist\desktop --deno-input $denoInput --output .\dist\windows-0.19.15b
-.\doodleverse-core\windows\installer\Build-Installer.ps1 -Version 0.19.15b -Package .\dist\windows-0.19.15b\Doodleverse-Miner-0.19.15b-win-x64.zip -Output .\dist\windows-0.19.15b\Doodleverse-Miner-0.19.15b-win-x64-setup.exe
+python .\doodleverse-core\windows\package-desktop-miner.py --version 0.19.16b --build .\dist\desktop --deno-input $denoInput --output .\dist\windows-0.19.16b
+.\doodleverse-core\windows\installer\Build-Installer.ps1 -Version 0.19.16b -Package .\dist\windows-0.19.16b\Doodleverse-Miner-0.19.16b-win-x64.zip -Output .\dist\windows-0.19.16b\Doodleverse-Miner-0.19.16b-win-x64-setup.exe
 ```
 
 The optional `-Test` checks Keeper startup, the embedded icon, public balance lookups, address import and export, the wallet catalog, GPU counters, the miner process, and update verification with disposable fixtures. Keep the portable bundle’s relative paths intact. See the [command-line guide](COMMAND-LINE.md).
